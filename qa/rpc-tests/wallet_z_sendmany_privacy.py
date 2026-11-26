@@ -20,11 +20,12 @@
 # against the proposal or as a bare "failed to propose transaction". This covers
 # the fix (zcash/zallet#257), in both directions:
 #
-#   1. A payment no single shielded pool can cover is refused under FullPrivacy
-#      (phases 1-3), and permitted once the caller allows revealed amounts
-#      (phase 4) -- so the refusal is about the policy, not about the funds.
+#   1. A payment that can only be funded by crossing pools is refused under
+#      FullPrivacy (phases 1-4), and permitted once the caller allows revealed
+#      amounts (phase 6) -- so the refusal is about the policy, not about the
+#      funds.
 #
-#   2. A payment one pool CAN cover on its own still goes through under
+#   2. A payment the paying pool CAN cover on its own still goes through under
 #      FullPrivacy, and arrives (phase 5). This is the anti-regression
 #      direction: reading real balances must not start refusing sends that
 #      reveal nothing.
@@ -33,38 +34,50 @@
 # too: a policy enforced on one and not the other would let a caller build the
 # very transaction it had just been refused.
 #
+# Two rules decide which pool has to cover a payment:
+#
+#   * The source address. zallet spends only the pools the `fromaddress` has
+#     receivers for, so the crossing phases send from an address carrying both
+#     shielded receivers, and phase 4 from one carrying Sapling alone.
+#
+#   * The recipient address. A unified address with an Orchard receiver is paid
+#     at that receiver; its Sapling receiver is never used instead. Sapling
+#     funds therefore reach it only by crossing, however ample they are.
+#
 # The pools are funded by shielding matured coinbase, which is the only way to
 # get value into a shielded pool on a fresh chain (consensus requires coinbase be
 # spent to a single shielded output, and `z_sendmany` will not select it).
 # Amounts are then derived from the balances READ BACK, not computed, so this
-# test does not depend on the block subsidy, on the fee schedule, or on whether
-# the shielded coinbase lands in Orchard or in Ironwood.
+# test does not depend on the block subsidy or on the fee schedule.
+#
+# NU6.3 is inactive here (the framework's default activation heights), so an
+# Orchard receiver is paid in the Orchard pool.
+# `wallet_z_sendmany_privacy_ironwood.py` covers the era after activation.
 #
 
-import time
 from decimal import Decimal
 
-from test_framework.config import ZebraArgs
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    COIN,
     COINBASE_MATURITY,
     INTERNAL_FEE,
     MIN_CONFIRMATIONS,
     Pool,
     PrivacyPolicy,
     Receiver,
+    account_spendable_zat,
     assert_equal,
     assert_in_message,
+    assert_not_in_message,
     assert_true,
     expect_rpc_error,
-    nu_activation_all_at_1,
-    start_nodes,
+    wait_account_settled,
     wait_and_assert_operationid_status,
     wait_for_account_spendable,
     wait_for_mature_coinbase_count,
     wait_for_tx_scanned,
     zat,
+    zec,
 )
 
 # Blocks mined past the maturity depth, so several mature coinbase outputs are
@@ -77,10 +90,13 @@ SPARE_BLOCKS = 20
 UTXOS_PER_POOL = 2
 
 # How far above a pool's balance to place a payment that pool cannot cover, and
-# the size of the single-pool payment in phase 5. Fees are orders of magnitude
-# smaller, so `balance + MARGIN` is beyond that pool's reach whatever fee the
-# builder settles on.
+# the size of the single-pool payments. Fees are orders of magnitude smaller, so
+# `balance + MARGIN` is beyond that pool's reach whatever fee the builder
+# settles on.
 MARGIN = Decimal('0.01')
+
+# The `privacyPolicy` argument left unset, which zallet reads as FullPrivacy.
+DEFAULT_PRIVACY_POLICY = None
 
 # The distinguishing clause of each rejection. The rendered messages wrap across
 # several lines and carry a trailing recommendation sentence, so matching them
@@ -88,6 +104,26 @@ MARGIN = Decimal('0.01')
 CROSSING_POOLS = 'which would reveal transaction amounts'
 UNIFIED_RECEIVER = 'Could not send to a shielded receiver of a unified address'
 WEAKEN_TO_REVEALED_AMOUNTS = "'AllowRevealedAmounts' or weaker"
+
+# The post-proposal message, which names the pool crossed INTO. Its presence
+# means the pre-flight let the send through and the proposal was built and only
+# then rejected -- the late failure the pre-flight exists to replace.
+CROSSED_INTO_ORCHARD = 'Could not send to the Orchard shielded pool'
+
+
+def shielded_balances(wallet, account_uuid):
+    """The account's spendable Sapling and Orchard balances, in zatoshis.
+
+    Also asserts that the Ironwood pool is empty, so a chain that unexpectedly
+    activated NU6.3 fails here rather than silently changing what the test
+    covers: from NU6.3 it is Ironwood, not Orchard, that pays an Orchard
+    receiver.
+    """
+    assert_equal(
+        account_spendable_zat(wallet, account_uuid, Pool.IRONWOOD), 0,
+        "NU6.3 is inactive here, so no funds should reach the Ironwood pool")
+    return (account_spendable_zat(wallet, account_uuid, Pool.SAPLING),
+            account_spendable_zat(wallet, account_uuid, Pool.ORCHARD))
 
 
 class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
@@ -97,62 +133,6 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
         self.num_nodes = 1
         self.num_wallets = 1
         self.cache_behavior = 'clean'
-
-    def setup_nodes(self):
-        # Every later NU must activate at height 1 as well, or zebra mines a
-        # coinbase committing to a branch ID that zallet's network params do not
-        # expect, and the first block fails to sync.
-        args = [
-            ZebraArgs(
-                miner_address=addr,
-                activation_heights=nu_activation_all_at_1(),
-            ) for addr in self.miner_addresses
-        ]
-        return start_nodes(self.num_nodes, self.options.tmpdir, args)
-
-    def shielded_balances(self, wallet, account_uuid):
-        """The account's spendable Sapling balance, and what can pay an Orchard
-        receiver, both in zatoshis.
-
-        This test runs with NU6.3 inactive (see `setup_nodes`), so an Orchard
-        receiver is paid out of the Orchard pool and the Orchard balance is what
-        covers it. Ironwood is deliberately NOT added in: the two are distinct
-        value pools, and once NU6.3 activates it is Ironwood rather than Orchard
-        that pays an Orchard receiver, with a crossing between them revealing
-        its amount. `wallet_z_sendmany_privacy_ironwood.py` covers that era.
-        """
-        pools = wallet.z_getbalanceforaccount(
-            account_uuid, MIN_CONFIRMATIONS)['pools']
-
-        def spendable(pool):
-            # A pool holding nothing is omitted from the response entirely.
-            return pools[pool]['valueZat'] if pool in pools else 0
-
-        assert_equal(
-            spendable(Pool.IRONWOOD), 0,
-            "NU6.3 is inactive here, so no funds should reach the Ironwood pool")
-
-        return spendable(Pool.SAPLING), spendable(Pool.ORCHARD)
-
-    def wait_for_shielded_balances(self, wallet, account_uuid, timeout=240):
-        """Poll until both shielded sides hold spendable funds, then return them.
-
-        A shielded note becomes spendable only once its witness has been built,
-        which lands after the confirming transaction itself is scanned, so the
-        funded balance has to be polled rather than read once.
-
-        Both sides are read through `shielded_balances`, which also asserts that
-        the Ironwood pool stays empty, so a chain that unexpectedly activated
-        NU6.3 fails here rather than silently changing what the test covers.
-        """
-        deadline = time.time() + timeout
-        while True:
-            sapling, orchard = self.shielded_balances(wallet, account_uuid)
-            if (sapling > 0 and orchard > 0) or time.time() >= deadline:
-                # On timeout, return what was last seen so the caller's
-                # assertion can report the actual balances.
-                return sapling, orchard
-            time.sleep(2)
 
     def fund_pool(self, wallet, node, taddr, toaddress, expected_mature):
         """Sweep `UTXOS_PER_POOL` matured coinbase outputs into whichever pool
@@ -170,6 +150,21 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
 
         txid = wait_and_assert_operationid_status(wallet, result['opid'])
         assert_true(txid is not None, "shielding should have produced a transaction")
+        node.generate(1)
+        wait_for_tx_scanned(wallet, txid)
+        return txid
+
+    def send(self, node, wallet, from_addr, to_addr, amount, policy):
+        """z_sendmany one recipient, confirm it, and return the txid."""
+        opid = wallet.z_sendmany(
+            from_addr,
+            [{'address': to_addr, 'amount': amount}],
+            MIN_CONFIRMATIONS,
+            INTERNAL_FEE,
+            policy,
+        )
+        txid = wait_and_assert_operationid_status(wallet, opid)
+        assert_true(txid is not None, "the send should have produced a transaction")
         node.generate(1)
         wait_for_tx_scanned(wallet, txid)
         return txid
@@ -195,8 +190,8 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
         recipient_sapling = wallet.z_listunifiedreceivers(
             recipient_sapling_ua)[Receiver.SAPLING]
 
-        # A unified address with BOTH shielded receivers can be paid from either
-        # pool, so it is only forced to cross when neither covers the payment.
+        # A unified address with BOTH shielded receivers is paid at its Orchard
+        # receiver, so it is the Orchard pool that has to cover the payment.
         recipient_dual = wallet.z_getaddressforaccount(
             recipient, [Receiver.SAPLING, Receiver.ORCHARD])['address']
 
@@ -209,6 +204,10 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
             sender, [Receiver.SAPLING])['address']
         sender_orchard_ua = wallet.z_getaddressforaccount(
             sender, [Receiver.ORCHARD])['address']
+        # The source for the sends that may draw on either pool: zallet spends
+        # only the pools the source address has receivers for.
+        sender_dual = wallet.z_getaddressforaccount(
+            sender, [Receiver.SAPLING, Receiver.ORCHARD])['address']
         # Every block pays its coinbase to the miner address, so the count of
         # mature outputs is a function of the tip and of how many have been
         # swept already.
@@ -222,11 +221,14 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
         self.fund_pool(wallet, node, taddr, sender_orchard_ua, expected_mature())
         mature_spent += UTXOS_PER_POOL
 
-        sapling, orchard = self.wait_for_shielded_balances(wallet, sender)
-        print("  sender holds {} zat in Sapling, {} zat payable to an Orchard "
-              "receiver".format(sapling, orchard))
-        assert_true(sapling > 0, "the Sapling pool must be funded")
-        assert_true(orchard > 0, "the Orchard-payable pools must be funded")
+        # A shielded note becomes spendable only once its witness has been
+        # built, which lands after the confirming transaction itself is scanned.
+        wait_for_account_spendable(wallet, sender, Pool.SAPLING)
+        wait_for_account_spendable(wallet, sender, Pool.ORCHARD)
+        wait_account_settled(wallet, sender)
+        sapling, orchard = shielded_balances(wallet, sender)
+        print("  sender holds {} zat in Sapling, {} zat in Orchard".format(
+            sapling, orchard))
 
         # Above either pool alone, below the two together: paying this has to
         # cross between pools, and so reveals the amount that crossed.
@@ -235,28 +237,23 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
             needs_crossing < sapling + orchard,
             "the payment must be affordable once both pools are combined")
 
-        def zec(zatoshis):
-            """A zatoshi count as the ZEC amount an RPC argument takes."""
-            return Decimal(zatoshis) / Decimal(COIN)
-
         beyond_sapling = zec(sapling + zat(MARGIN))
         crossing_payment = [{'address': recipient_dual,
                              'amount': zec(needs_crossing)}]
 
         print("Phase 1: a Sapling recipient the Sapling pool cannot cover is refused...")
         # Both under the default policy and under FullPrivacy named explicitly:
-        # the default IS FullPrivacy, and a caller relying on that must get the
-        # same protection as one that spells it out.
+        # a caller relying on the default must get the same protection as one
+        # that spells it out.
         #
         # Note this phase does not by itself distinguish the pre-flight from the
         # post-proposal check: a bare Sapling recipient can only be paid by
         # crossing INTO Sapling, so both checks report a crossing into the same
-        # pool and the messages coincide. Phases 2 and 3 are what separate them,
-        # and they are the ones that fail without the balances being read.
-        for policy in [None, PrivacyPolicy.FULL_PRIVACY]:
+        # pool and the messages coincide. Phases 2-4 are what separate them.
+        for policy in [DEFAULT_PRIVACY_POLICY, PrivacyPolicy.FULL_PRIVACY]:
             e = expect_rpc_error(
                 wallet.z_sendmany,
-                sender_sapling_ua,
+                sender_dual,
                 [{'address': recipient_sapling, 'amount': beyond_sapling}],
                 MIN_CONFIRMATIONS,
                 INTERNAL_FEE,
@@ -270,7 +267,7 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
         print("Phase 2: a unified recipient no single pool can cover is refused...")
         e = expect_rpc_error(
             wallet.z_sendmany,
-            sender_sapling_ua,
+            sender_dual,
             crossing_payment,
             MIN_CONFIRMATIONS,
             INTERNAL_FEE,
@@ -278,62 +275,87 @@ class WalletZSendmanyPrivacyTest(BitcoinTestFramework):
         )
         assert_in_message(e, UNIFIED_RECEIVER)
         assert_in_message(e, WEAKEN_TO_REVEALED_AMOUNTS)
+        assert_not_in_message(e, CROSSED_INTO_ORCHARD)
 
         print("Phase 3: pczt_create applies the same check...")
         e = expect_rpc_error(
             wallet.pczt_create,
-            sender_sapling_ua,
+            sender_dual,
             crossing_payment,
             MIN_CONFIRMATIONS,
             PrivacyPolicy.FULL_PRIVACY,
         )
         assert_in_message(e, UNIFIED_RECEIVER)
+        assert_in_message(e, WEAKEN_TO_REVEALED_AMOUNTS)
+        assert_not_in_message(e, CROSSED_INTO_ORCHARD)
 
-        print("Phase 4: a payment one pool covers is still permitted under FullPrivacy...")
+        print("Phase 4: Sapling funds do not pay a unified recipient that has an "
+              "Orchard receiver...")
+        # The source may spend Sapling only, and Sapling covers the payment many
+        # times over. The recipient is still paid at its Orchard receiver, so
+        # the send crosses. A pre-flight that counted Sapling toward the
+        # recipient's Sapling receiver would let this through and leave the
+        # built proposal to be rejected, naming the Orchard pool.
+        for call, args in [
+            (wallet.z_sendmany, (MIN_CONFIRMATIONS, INTERNAL_FEE)),
+            (wallet.pczt_create, (MIN_CONFIRMATIONS,)),
+        ]:
+            e = expect_rpc_error(
+                call,
+                sender_sapling_ua,
+                [{'address': recipient_dual, 'amount': MARGIN}],
+                *args,
+                PrivacyPolicy.FULL_PRIVACY,
+            )
+            assert_in_message(e, UNIFIED_RECEIVER)
+            assert_in_message(e, WEAKEN_TO_REVEALED_AMOUNTS)
+            assert_not_in_message(e, CROSSED_INTO_ORCHARD)
+
+        # This send is not then repeated under AllowRevealedAmounts: a crossing
+        # returns its change to the destination pool, which would empty Sapling
+        # ahead of the phases below. Phase 6 shows a crossing being accepted.
+
+        print("Phase 5: a payment the paying pool covers is still permitted under "
+              "FullPrivacy...")
         # The anti-regression case: reading real balances must not start refusing
-        # sends that reveal nothing. It runs before the crossing send below, which
-        # draws on both pools and would leave nothing to pay from.
-        before, _ = self.shielded_balances(wallet, recipient)
-        opid = wallet.z_sendmany(
-            sender_sapling_ua,
-            [{'address': recipient_sapling, 'amount': MARGIN}],
-            MIN_CONFIRMATIONS,
-            INTERNAL_FEE,
-            PrivacyPolicy.FULL_PRIVACY,
-        )
-        txid = wait_and_assert_operationid_status(wallet, opid)
-        assert_true(txid is not None, "a single-pool payment should succeed")
-        node.generate(1)
-        wait_for_tx_scanned(wallet, txid)
-
+        # sends that reveal nothing. Sapling pays a Sapling recipient, and
+        # Orchard pays a unified recipient at its Orchard receiver.
+        before_sapling, before_orchard = shielded_balances(wallet, recipient)
+        self.send(node, wallet, sender_dual, recipient_sapling,
+                  MARGIN, PrivacyPolicy.FULL_PRIVACY)
         wait_for_account_spendable(
-            wallet, recipient, Pool.SAPLING, min_zat=before + zat(MARGIN))
-        after, _ = self.shielded_balances(wallet, recipient)
-        assert_equal(after, before + zat(MARGIN))
-        print("  payment arrived in the recipient's Sapling pool")
+            wallet, recipient, Pool.SAPLING, min_zat=before_sapling + zat(MARGIN))
 
-        print("Phase 5: the refused send is permitted once revealed amounts are allowed...")
+        wait_account_settled(wallet, sender)
+        self.send(node, wallet, sender_dual, recipient_dual,
+                  MARGIN, PrivacyPolicy.FULL_PRIVACY)
+        wait_for_account_spendable(
+            wallet, recipient, Pool.ORCHARD, min_zat=before_orchard + zat(MARGIN))
+
+        assert_equal(
+            shielded_balances(wallet, recipient),
+            (before_sapling + zat(MARGIN), before_orchard + zat(MARGIN)))
+        print("  both payments arrived in the pool of the receiver paid")
+
+        print("Phase 6: the refused send is permitted once revealed amounts are allowed...")
         # Nothing has changed except what the caller said it would accept, which
         # is what shows the refusals in phases 1-3 were about the policy and not
         # about the funds. The payment is re-sized against the balances as they
-        # stand now, since phase 4 spent from Sapling.
-        sapling, orchard = self.wait_for_shielded_balances(wallet, sender)
+        # stand now, since the phases above spent from both pools.
+        wait_account_settled(wallet, sender)
+        sapling, orchard = shielded_balances(wallet, sender)
         needs_crossing = max(sapling, orchard) + zat(MARGIN)
         assert_true(
             needs_crossing < sapling + orchard,
             "the payment must still be affordable once both pools are combined")
 
-        opid = wallet.z_sendmany(
-            sender_sapling_ua,
-            [{'address': recipient_dual, 'amount': zec(needs_crossing)}],
-            MIN_CONFIRMATIONS,
-            INTERNAL_FEE,
-            PrivacyPolicy.ALLOW_REVEALED_AMOUNTS,
-        )
-        txid = wait_and_assert_operationid_status(wallet, opid)
-        assert_true(txid is not None, "the send should have produced a transaction")
-        node.generate(1)
-        wait_for_tx_scanned(wallet, txid)
+        _, before_orchard = shielded_balances(wallet, recipient)
+        self.send(node, wallet, sender_dual, recipient_dual,
+                  zec(needs_crossing), PrivacyPolicy.ALLOW_REVEALED_AMOUNTS)
+        wait_for_account_spendable(
+            wallet, recipient, Pool.ORCHARD, min_zat=before_orchard + needs_crossing)
+        _, after_orchard = shielded_balances(wallet, recipient)
+        assert_equal(after_orchard, before_orchard + needs_crossing)
         print("  cross-pool send accepted under AllowRevealedAmounts. PASSED")
 
 

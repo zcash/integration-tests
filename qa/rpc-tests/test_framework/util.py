@@ -1995,6 +1995,12 @@ def zat(zec: str | Decimal | int | float) -> int:
     return int((Decimal(str(zec)) * COIN).to_integral_value())
 
 
+def zec(zatoshis: int) -> Decimal:
+    """Convert integer zatoshis to the ZEC amount an RPC argument takes. The
+    inverse of `zat`."""
+    return Decimal(zatoshis) / Decimal(COIN)
+
+
 def _balance_held(bal: dict) -> int:
     """Sum every component (spendable + locked + pending + dust) of a
     `z_getbalances` Balance object, in zatoshis."""
@@ -2256,3 +2262,11 @@ def assert_in_message(e, needle: str) -> None:
     """Assert that JSONRPCException `e`'s message contains `needle`."""
     msg = e.error['message']
     assert_true(needle in msg, "Expected {!r} in error, got: {!r}".format(needle, msg))
+
+
+def assert_not_in_message(e, needle: str) -> None:
+    """Assert that JSONRPCException `e`'s message does NOT contain `needle`."""
+    msg = e.error['message']
+    assert_true(
+        needle not in msg,
+        "Did not expect {!r} in error, got: {!r}".format(needle, msg))

@@ -58,7 +58,6 @@ import time
 from decimal import Decimal
 
 from test_framework.util import (
-    COIN,
     COINBASE_MATURITY,
     INTERNAL_FEE,
     MIN_CONFIRMATIONS,
@@ -69,6 +68,7 @@ from test_framework.util import (
     account_spendable_zat,
     assert_equal,
     assert_in_message,
+    assert_not_in_message,
     assert_true,
     expect_rpc_error,
     nu_activation_ironwood_at,
@@ -79,6 +79,7 @@ from test_framework.util import (
     wait_for_tx_scanned,
     wait_for_wallet_sync,
     zat,
+    zec,
 )
 from test_framework.util_ironwood import IronwoodTestFramework
 
@@ -113,6 +114,9 @@ IRONWOOD_FUNDING = Decimal('0.1')
 # settles on.
 MARGIN = Decimal('0.01')
 
+# The `privacyPolicy` argument left unset, which zallet reads as FullPrivacy.
+DEFAULT_PRIVACY_POLICY = None
+
 # The distinguishing clause of each rejection. The rendered messages wrap across
 # several lines and carry a trailing recommendation sentence, so matching them
 # whole would break on rewording that does not change what was refused.
@@ -123,19 +127,6 @@ WEAKEN_TO_REVEALED_AMOUNTS = "'AllowRevealedAmounts' or weaker"
 # means the pre-flight let the send through and the proposal was built and only
 # then rejected -- the late failure this check exists to replace.
 CROSSED_INTO_IRONWOOD = 'Could not send to the Ironwood shielded pool'
-
-
-def assert_not_in_message(e, needle: str) -> None:
-    """Assert that JSONRPCException `e`'s message does NOT contain `needle`."""
-    msg = e.error['message']
-    assert_true(
-        needle not in msg,
-        "Did not expect {!r} in error, got: {!r}".format(needle, msg))
-
-
-def zec(zatoshis: int) -> Decimal:
-    """A zatoshi count as the ZEC amount an RPC argument takes."""
-    return Decimal(zatoshis) / Decimal(COIN)
 
 
 def wait_for_balance_reads(wallet, timeout: int = 120) -> None:
@@ -314,7 +305,7 @@ class WalletZSendmanyPrivacyIronwoodTest(IronwoodTestFramework):
         # The discriminating case. Both under the default policy and under
         # FullPrivacy named explicitly: the default IS FullPrivacy, and a caller
         # relying on that must get the same protection as one that spells it out.
-        for policy in [None, PrivacyPolicy.FULL_PRIVACY]:
+        for policy in [DEFAULT_PRIVACY_POLICY, PrivacyPolicy.FULL_PRIVACY]:
             e = expect_rpc_error(
                 wallet.z_sendmany,
                 sender_orchard_ua,
@@ -343,6 +334,7 @@ class WalletZSendmanyPrivacyIronwoodTest(IronwoodTestFramework):
             PrivacyPolicy.FULL_PRIVACY,
         )
         assert_in_message(e, UNIFIED_RECEIVER)
+        assert_in_message(e, WEAKEN_TO_REVEALED_AMOUNTS)
         assert_not_in_message(e, CROSSED_INTO_IRONWOOD)
 
         print("Phase 3: Ironwood funds DO pay an Orchard receiver under FullPrivacy...")
