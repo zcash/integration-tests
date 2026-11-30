@@ -7,8 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-ZINDER_REVISION = '830b426060169f5b2e94d84ff0f134bc1ad96004'
-RUNNER_REVISION = '68866b2ed2caaa5d7ac7fb2c371cd3f6787ce34c'
+ZINDER_REVISION = 'ec549375b17ad8a296b7767f385005e411ebc64b'
+RUNNER_REVISION = 'ec549375b17ad8a296b7767f385005e411ebc64b'
 STEPS = ('bootstrap', 'restore', 'transparent-discovery', 'shielded-discovery',
          'send', 'pending', 'mined', 'scanned', 'restart', 'resume')
 
@@ -30,8 +30,14 @@ def main():
     root = args.zallet_root.resolve()
     receipt = args.ready_receipt.resolve()
     ready = json.loads(receipt.read_text())
-    if ready['release'] != 'v0.21.0' or ready['zinder_commit'] != ZINDER_REVISION:
-        parser.error('the fixture must identify the exact released Zinder v0.21.0')
+    if ready.get('zinder_commit') != ZINDER_REVISION:
+        parser.error('the fixture must identify Zinder commit ' + ZINDER_REVISION)
+    health = ready.get('health')
+    if not isinstance(health, dict) or any(
+            not isinstance(health.get(role), dict)
+            or health[role].get('git_commit') != ZINDER_REVISION
+            for role in ('index', 'serve')):
+        parser.error('the fixture health receipt must identify the pinned commit for index and serve')
     revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     if args.expected_zallet_revision and revision != args.expected_zallet_revision:
         parser.error('Zallet source revision differs from --expected-zallet-revision')

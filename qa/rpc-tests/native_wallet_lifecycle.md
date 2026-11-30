@@ -1,7 +1,8 @@
 # Native Zinder wallet lifecycle
 
 This opt-in Regtest scenario exercises the public Zallet launcher and native
-WalletQuery backend against released Zinder v0.21.0. Run it only on a dedicated,
+WalletQuery backend against released Zinder v0.32.0 at immutable source revision
+`ec549375b17ad8a296b7767f385005e411ebc64b`. Run it only on a dedicated,
 disposable chain where mining is authorized. The native endpoint must retain
 full blocks and match this schedule: Overwinter through Canopy at 1, NU5 at 2,
 NU6 at 3, NU6.1 at 4, NU6.2 at 5, NU6.3 at 6, and NU7 at 140.
@@ -24,14 +25,15 @@ qualification is claimed. This opt-in replay requires Linux `/proc`.
 
 ## Replay
 
-The lifecycle runner is published in Zinder PR #437 at immutable revision
-`68866b2ed2caaa5d7ac7fb2c371cd3f6787ce34c`. Acquire its source separately from
-the v0.21.0 service binaries:
+The lifecycle runner and runtime are pinned to the same Zinder v0.32.0 source
+revision. Use its unified `zinder` release image or executable with the fixture
+instructions in that release's `docs/runbooks/testing.md`; pass the revision
+below as `--revision` and use `--raw-blob-policy all` to serve full blocks.
+The fixture receipt must report that same commit for each running role:
 
 ```sh
 git clone https://github.com/ZcashFoundation/zinder.git /absolute/path/to/runner
-git -C /absolute/path/to/runner fetch origin refs/pull/437/head
-git -C /absolute/path/to/runner checkout --detach 68866b2ed2caaa5d7ac7fb2c371cd3f6787ce34c
+git -C /absolute/path/to/runner checkout --detach ec549375b17ad8a296b7767f385005e411ebc64b
 python3 qa/rpc-tests/native_wallet_lifecycle_manifest.py \
   --zallet-root /absolute/path/to/zallet \
   --runner-root /absolute/path/to/runner \
@@ -43,15 +45,14 @@ python3 /absolute/path/to/runner/scripts/run-wallet-lifecycle.py \
   --output /absolute/path/to/new-evidence-directory
 ```
 
-The published runner's `scripts/regtest-fixture.py` provisions isolated
-fixtures; see its testing runbook for the readiness receipt. The receipt must
-identify Zinder v0.21.0 revision `830b426060169f5b2e94d84ff0f134bc1ad96004`,
-the native endpoint, and the mining RPC. The generator records the actual
-Zallet revision; `--expected-zallet-revision` optionally enforces a caller's
-source pin. It hashes both binaries, the interpreter, runner, adapter,
-configuration, and fixture receipt. All validation remains enabled regardless
-of Python assertions; optimized Python is rejected before wallet work. The
-runner removes disposable wallet scratch after cleanup.
+The readiness receipt records the native endpoint, mining RPC, image identities,
+and runtime-reported commits. Verify release asset provenance when selecting the
+image or executable. The generator records the actual Zallet revision.
+`--expected-zallet-revision` enforces a caller's source pin. The generator hashes
+both wallet binaries, the interpreter, runner, adapter, configuration, and
+fixture receipt. Optimized Python is rejected before wallet work, and the runner
+removes disposable wallet scratch after cleanup. Run the lifecycle on this
+fixture to qualify v0.32.0.
 
 ## Extended scenarios
 
@@ -63,7 +64,9 @@ ordinary lifecycle replay; their historical receipts do not qualify a new
 source revision.
 
 The bounded-scan network scenarios live in `zinder_driver.rs` in this
-repository. Build its external libtest executable against a Zallet checkout:
+repository. The harness still targets the v0.21.0 runtime fixture, and its Rust
+driver uses the same v0.32.0 client as the Zallet backend so it can inspect typed
+backend errors. Build the external libtest executable against a Zallet checkout:
 
 ```sh
 python3 qa/rpc-tests/build_zinder_driver.py \
