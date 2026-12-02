@@ -7,11 +7,10 @@
 # Transparent-to-transparent (t-to-t) spending through `z_sendmany`, against the
 # Z3 stack (zebrad + zaino + zallet).
 #
-# Zallet spends transparent funds only when the `fromaddress` is a bare
-# transparent address: the selector is then restricted to that one address's
-# UTXOs (`TransparentSpendPolicy::from_one_address`), so a shielded send can
-# never silently reach into transparent funds, and the named address is not
-# linked to the account's other transparent receivers.
+# A bare transparent `fromaddress` restricts selection to that one address's
+# UTXOs. An account UUID instead selects non-coinbase transparent funds from
+# any of that account's receivers, including its internal change addresses.
+# Neither source may draw on shielded funds.
 #
 # Two consensus/policy facts shape this test:
 #
@@ -31,13 +30,17 @@
 # internal-scope BIP 44 change address), rather than being swept into a
 # shielded pool.
 # Phase 4 asserts that, since it is what makes the t-to-t send actually
-# transparent end to end.
+# transparent end to end. Phase 5 spends the resulting public-receiver and
+# internal-change outputs together by account UUID, without enabling the
+# legacy pool. Linking those addresses while paying a transparent recipient
+# requires NoPrivacy rather than AllowFullyTransparent.
 #
 
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
+    ANY_TADDR,
     COIN,
     COINBASE_MATURITY,
     INTERNAL_FEE,
@@ -65,6 +68,10 @@ UNSHIELD_AMOUNT = Decimal('10')
 # Value moved transparent -> transparent. Strictly less than UNSHIELD_AMOUNT so
 # the spend must produce transparent change.
 TT_AMOUNT = Decimal('4')
+
+# More than either output of the first transparent spend, but less than their
+# combined value, so an account-source spend must gather both and return change.
+ACCOUNT_SPEND_AMOUNT = Decimal('8')
 
 
 # Diversifier indices are pinned so each address is stable and distinct.
@@ -222,6 +229,77 @@ class WalletTransparentSpendTest(BitcoinTestFramework):
         assert_equal(node.getaddressbalance(taddr_src)['balance'], 0)
         print("  sent %s ZEC t-to-t (fee %s); change %s ZEC to %s. PASSED"
               % (TT_AMOUNT, fee, Decimal(change_zat) / COIN, change_addr))
+
+        # ---- Phase 5: gather an ordinary account's transparent funds -----
+        # The payment is held at a public receiver and the change at an internal
+        # address. Neither alone covers the next payment.
+        utxos = wait_for_stable_transparent(w, min_count=2)
+        account_inputs = [u for u in utxos if u['txid'] == tt_txid]
+        assert_equal(len(account_inputs), 2)
+        assert_equal({u['walletInternal'] for u in account_inputs}, {False, True})
+        assert_equal(
+            [u['address'] for u in account_inputs if not u['walletInternal']],
+            [taddr_dst])
+        assert_equal(
+            {(u['txid'], u['outindex']) for u in account_inputs},
+            {(tt_txid, vout['n']) for vout in raw['vout']})
+        for utxo in account_inputs:
+            assert_true(
+                int(utxo['valueZat']) < int(ACCOUNT_SPEND_AMOUNT * COIN),
+                "neither address may cover the account-source payment alone")
+            assert_equal(utxo['account_uuid'], acct)
+            assert_equal(utxo['generated'], False)
+        recipients = [{'address': taddr_src, 'amount': ACCOUNT_SPEND_AMOUNT}]
+
+        print("Phase 5a: ANY_TADDR is unavailable without the legacy pool")
+        e = expect_rpc_error(
+            w.z_sendmany,
+            ANY_TADDR, recipients, MIN_CONFIRMATIONS, INTERNAL_FEE,
+            PrivacyPolicy.NO_PRIVACY)
+        assert_in_message(e, "The legacy pool of funds is disabled")
+
+        print("Phase 5b: linked account inputs require NoPrivacy for a t-to-t spend")
+        e = expect_rpc_error(
+            w.z_sendmany,
+            acct, recipients, MIN_CONFIRMATIONS, INTERNAL_FEE,
+            PrivacyPolicy.ALLOW_FULLY_TRANSPARENT)
+        assert_in_message(e, "This transaction would have no privacy")
+
+        print("Phase 5c: spend the public receiver and internal change by account UUID")
+        opid = w.z_sendmany(
+            acct, recipients, MIN_CONFIRMATIONS, INTERNAL_FEE,
+            PrivacyPolicy.NO_PRIVACY)
+        account_txid = wait_and_assert_operationid_status(w, opid)
+        assert_true(account_txid is not None, "the account-source spend should succeed")
+        node.generate(1)
+        account_details = wait_for_tx_scanned(w, account_txid)
+
+        # Pin the actual prevouts, not just the input count: no coinbase UTXO or
+        # other address may substitute for either of the two outputs above.
+        account_raw = node.getrawtransaction(account_txid, 1)
+        assert_equal(
+            {(vin['txid'], vin['vout']) for vin in account_raw['vin']},
+            {(u['txid'], u['outindex']) for u in account_inputs})
+        assert_equal(len(account_raw['vin']), len(account_inputs))
+        assert_equal(len(account_raw['vjoinsplit']), 0)
+        assert_equal(len(account_raw.get('vShieldedSpend', [])), 0)
+        assert_equal(len(account_raw.get('vShieldedOutput', [])), 0)
+        assert_equal(len(account_raw.get('orchard', {}).get('actions', [])), 0)
+        assert_equal(node.getaddressbalance(taddr_dst)['balance'], 0)
+        assert_equal(node.getaddressbalance(change_addr)['balance'], 0)
+        assert_equal(node.getaddressbalance(taddr_src)['balance'],
+                     int(ACCOUNT_SPEND_AMOUNT * COIN))
+
+        account_change = transparent_change_address(node, account_txid, taddr_src)
+        assert_true(
+            account_change not in {taddr_src, taddr_dst, change_addr},
+            "the gathered funds must return change to a fresh internal address")
+        account_fee = Decimal(account_details['fee'])
+        assert_equal(
+            node.getaddressbalance(account_change)['balance'],
+            sum(int(u['valueZat']) for u in account_inputs)
+            - int((ACCOUNT_SPEND_AMOUNT + account_fee) * COIN))
+        print("  gathered both addresses by UUID with transparent change. PASSED")
 
         print("\nAll transparent-spend tests passed!")
 
