@@ -7,8 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-ZINDER_REVISION = 'ec549375b17ad8a296b7767f385005e411ebc64b'
-RUNNER_REVISION = 'ec549375b17ad8a296b7767f385005e411ebc64b'
+ZINDER_REVISION = 'd95feddebfea5a4749d5100af778d86ba32abcec'
+RUNNER_REVISION = 'd95feddebfea5a4749d5100af778d86ba32abcec'
 STEPS = ('bootstrap', 'restore', 'transparent-discovery', 'shielded-discovery',
          'send', 'pending', 'mined', 'scanned', 'restart', 'resume')
 

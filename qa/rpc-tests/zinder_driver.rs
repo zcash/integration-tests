@@ -377,7 +377,7 @@ mod chain {
                     }
                     Err(error) => error,
                 };
-            let expected_rejection = "raw_blob_policy=all";
+            let expected_rejection = "storage.full_blocks = true";
             if !connection_error.to_string().contains(expected_rejection) {
                 return Err(certification_failure(format!(
                     "ZinderChain::connect rejected for an unexpected reason: {connection_error}"

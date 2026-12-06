@@ -1,8 +1,8 @@
 # Native Zinder wallet lifecycle
 
 This opt-in Regtest scenario exercises the public Zallet launcher and native
-WalletQuery backend against released Zinder v0.32.0 at immutable source revision
-`ec549375b17ad8a296b7767f385005e411ebc64b`. Run it only on a dedicated,
+WalletQuery backend against released Zinder v0.34.0 at immutable source revision
+`d95feddebfea5a4749d5100af778d86ba32abcec`. Run it only on a dedicated,
 disposable chain where mining is authorized. The native endpoint must retain
 full blocks and match this schedule: Overwinter through Canopy at 1, NU5 at 2,
 NU6 at 3, NU6.1 at 4, NU6.2 at 5, NU6.3 at 6, and NU7 at 140.
@@ -25,7 +25,7 @@ qualification is claimed. This opt-in replay requires Linux `/proc`.
 
 ## Replay
 
-The lifecycle runner and runtime are pinned to the same Zinder v0.32.0 source
+The lifecycle runner and runtime are pinned to the same Zinder v0.34.0 source
 revision. Use its unified `zinder` release image or executable with the fixture
 instructions in that release's `docs/runbooks/testing.md`; pass the revision
 below as `--revision` and use `--raw-blob-policy all` to serve full blocks.
@@ -33,7 +33,7 @@ The fixture receipt must report that same commit for each running role:
 
 ```sh
 git clone https://github.com/ZcashFoundation/zinder.git /absolute/path/to/runner
-git -C /absolute/path/to/runner checkout --detach ec549375b17ad8a296b7767f385005e411ebc64b
+git -C /absolute/path/to/runner checkout --detach d95feddebfea5a4749d5100af778d86ba32abcec
 python3 qa/rpc-tests/native_wallet_lifecycle_manifest.py \
   --zallet-root /absolute/path/to/zallet \
   --runner-root /absolute/path/to/runner \
@@ -52,21 +52,23 @@ image or executable. The generator records the actual Zallet revision.
 both wallet binaries, the interpreter, runner, adapter, configuration, and
 fixture receipt. Optimized Python is rejected before wallet work, and the runner
 removes disposable wallet scratch after cleanup. Run the lifecycle on this
-fixture to qualify v0.32.0.
+fixture to qualify v0.34.0.
 
 ## Extended scenarios
 
-`wallet_zinder_recovery.py` retains live account import/rescan, paginated
-recovery, forced expiry, and shallow reorganization coverage. Its staged
-artifacts are supplied through `ZIT_ZALLET_*`, `ZIT_ZINDER_*`, their `_SHA256`
-variables, and `ZIT_ZALLET_REVISION`. These scenarios are separate from the
-ordinary lifecycle replay; their historical receipts do not qualify a new
-source revision.
+`wallet_zinder_recovery.py` and `zinder_bounded_scan.py` retain the historical
+v0.21.0 runtime fixture for import, rescan, paginated history, expiry, and reorg
+scenarios. To replay that fixture, build the matching v0.21.0 clients from
+Zallet revision `32488c5554e5e0275c3313b2fc06c00e6780746a` with the driver
+builder from integration-tests revision
+`485e7616f75b176ace08ac359cfd56d40dab951c`. Supply the staged artifacts through
+`ZIT_ZALLET_*`, `ZIT_ZINDER_*`, their `_SHA256` variables, and
+`ZIT_ZALLET_REVISION`. The current client requires contract revision 17.
+The historical server advertises revision 14.
 
-The bounded-scan network scenarios live in `zinder_driver.rs` in this
-repository. The harness still targets the v0.21.0 runtime fixture, and its Rust
-driver uses the same v0.32.0 client as the Zallet backend so it can inspect typed
-backend errors. Build the external libtest executable against a Zallet checkout:
+The current bounded-scan driver uses the same v0.34.0 client as the Zallet
+backend so it can inspect typed errors. Build it against the current Zallet
+checkout and run its individual tests against a v0.34.0 Regtest fixture:
 
 ```sh
 python3 qa/rpc-tests/build_zinder_driver.py \
@@ -74,15 +76,16 @@ python3 qa/rpc-tests/build_zinder_driver.py \
   --build-dir /absolute/path/to/driver-build
 ```
 
-Supply the printed executable as `ZIT_ZALLET_ZINDER_TEST` to
-`zinder_bounded_scan.py`, with its matching `_SHA256`. Zallet's
-`bounded-scan-certification` feature enables only the scan seam and controlled
-range barrier; no network tests run inside Zallet's unit suite.
+The printed executable runs the network scenarios in `zinder_driver.rs`.
+Zallet's `bounded-scan-certification` feature enables the scan seam and
+controlled range barrier. The network tests run in the external driver.
 
 For a bounded scan near the tip of an existing disposable chain, set
 `ZIT_ZINDER_ENDPOINT`, `ZIT_ZALLET_CONFIG`, `ZIT_CERTIFICATION_DATADIR`,
 `ZIT_CERTIFICATION_RESULT`, the backend executable `ZIT_ZALLET`, and the half-open range variables
 `ZIT_REQUESTED_START_HEIGHT` and `ZIT_REQUESTED_END_HEIGHT_EXCLUSIVE`.
+Use a config with `backend = "zinder"`, the Regtest activation schedule above,
+and `[zinder].wallet_query_endpoint` set to the fixture.
 The range must contain two to twenty blocks and end immediately after the
 visible tip. Before the first scan, invoke the printed driver with
 `--exact chain::tests::initialize_bounded_scan_wallet --ignored`.
