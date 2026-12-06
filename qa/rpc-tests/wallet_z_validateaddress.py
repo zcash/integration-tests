@@ -8,12 +8,18 @@
 #
 # The method validates every kind of Zcash address (zcash/zallet#985). For a
 # valid address it reports the address as given, its kind, the value pools it
-# can receive funds in and, for a unified address, its ZIP 316 revision. It
-# answers the same for every wallet, whoever the address belongs to. An address
-# of another network is an error rather than an invalid address, and so is a
-# unified address carrying expiry metadata.
+# can receive funds in and, for a unified address, its ZIP 316 revision. An
+# address of another network is an error rather than an invalid address, and so
+# is a unified address carrying expiry metadata.
+#
+# It also reports the wallet's relationship to a valid address
+# (zcash/zallet#972): `ismine` when the wallet can spend from the address,
+# `iswatchonly` when it only tracks it. This test checks every kind of address
+# against a wallet that owns it, a wallet that watches it, and a wallet that
+# has never seen it.
 #
 
+from collections import namedtuple
 from enum import Enum
 
 from test_framework.authproxy import JSONRPCException
@@ -68,9 +74,10 @@ MAINNET_UNIFIED = 'zu1wpmyzjrdtsw2n0kgku0pr6raf7jhwe70e45ucfcruk9qrxv59fxegvrlwm
 REGTEST_UNIFIED_R2 = 'zuregtest13vg20kh3vmccrt2n3tur4pecp2l2l9ezjnvu2us5gpkjkzj8cng4nqx9hsrp3n6dcwfrygm56cmwsvgxfx2n6nkvn3vuz9ggllnwk724ytcxkcuutf0fj27wgum5zg62s8gfrszdj5khs5ngsrw00z2sfj4xydl4szcesxph4q9363ur'
 REGTEST_UNIFIED_R2_EXPIRING = 'zuregtest1rsw429pnjqqxt2vtrat6q2hhewvvqvltq9kxmcgek8tg4lnhm20txs5swk02wujef0p8d6j2z5gcq3qe9yy4mdz8raz3sa2tdxpv87arazush6fpav'
 
-# A Sapling address for regtest that no wallet in the test derives from its own
-# seed.
-FOREIGN_SAPLING_ADDRESS = 'zregtestsapling1ssqj3f3majnl270985gqcdqedd9t4nlttjqskccwevj2v20sc25deqspv3masufnwcdy67cydyy'
+# A Sapling extended spending key for regtest and its default address, which no
+# wallet in the test derives from its own seed.
+SAPLING_KEY = 'secret-extended-key-regtest1qv62zt2fqyqqpqrh2qzc08h7gncf4447jh9kvnnnhjg959fkwt7mhw9j8e9at7attx8z6u3953u86vcnsujdc2ckdlcmztjt44x3uxpah5mxtncxd0mqcnz9eq8rghh5m4j44ep5d9702sdvvwawqassulktfegrcp4twxgqdxx4eww3lau0mywuaeztpla2cmvagr5nj98elt45zh6fjznadl6wz52n2uyhdwcm2wlsu8fnxstrk6s4t55t8dy6jkgx5g0cwpchh5qffp8x5'
+SAPLING_KEY_ADDRESS = 'zregtestsapling1ssqj3f3majnl270985gqcdqedd9t4nlttjqskccwevj2v20sc25deqspv3masufnwcdy67cydyy'
 
 # A Sprout address for regtest: the Base58Check encoding of the testnet Sprout
 # prefix, which regtest shares, followed by the 64 bytes 0x00 to 0x3f. No pool
@@ -78,9 +85,10 @@ FOREIGN_SAPLING_ADDRESS = 'zregtestsapling1ssqj3f3majnl270985gqcdqedd9t4nlttjqsk
 SPROUT_ADDRESS = 'ztJ1GEq3ss9HyHGpFL7xqGfgjtVQzRLgY8zxw91ngv5QkxCBmdC4JxmQKHmTbX8nvwXfXTw5EvH7xE2dBAFy4QFpRU7fB5b'
 
 # Compressed secp256k1 public keys that no wallet in the test holds the private
-# key for: the generator point multiplied by 1 and 2.
+# key for: the generator point multiplied by 1, 2 and 3.
 PUBKEY_1 = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
 PUBKEY_2 = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5'
+PUBKEY_3 = '02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9'
 
 # Script opcodes used to build a multisig redeem script: `OP_2`, a push of a
 # compressed public key, and `OP_CHECKMULTISIG`.
@@ -88,8 +96,8 @@ OP_2 = '52'
 PUSH_COMPRESSED_PUBKEY = '21'
 OP_CHECKMULTISIG = 'ae'
 
-# A 2-of-2 multisig redeem script over the two public keys, imported to obtain
-# a P2SH address.
+# A 2-of-2 multisig redeem script over the first two public keys, imported to
+# obtain a P2SH address.
 MULTISIG_REDEEM_SCRIPT = (
     OP_2
     + PUSH_COMPRESSED_PUBKEY + PUBKEY_1
@@ -115,18 +123,46 @@ class AddressType(str, Enum):
     TEX = 'tex'
 
 
-def assert_address(wallet, address, address_type, pools, revision=None):
-    """Check the whole of `wallet`'s `z_validateaddress` response for a valid
-    `address`. `revision` is given for a unified address only."""
+class Ownership(Enum):
+    """A wallet's relationship to an address, as the `(ismine, iswatchonly)`
+    pair `z_validateaddress` reports for it."""
+    SPENDABLE = (True, False)
+    WATCH_ONLY = (False, True)
+    NOT_OWNED = (False, False)
+
+
+# A valid address and what `z_validateaddress` reports for it whichever wallet
+# is asked. `revision` is `None` for anything but a unified address.
+# `sapling_only` is whether the address has no receiver other than Sapling, so
+# that a Sapling viewing key alone can recognise it.
+ValidAddress = namedtuple(
+    'ValidAddress',
+    ['address', 'address_type', 'pools', 'revision', 'sapling_only'],
+    defaults=[False])
+
+
+def assert_address(wallet, valid, ownership):
+    """Check the whole of `wallet`'s `z_validateaddress` response for the
+    `ValidAddress` `valid`, to which the wallet relates as `ownership`."""
+    ismine, iswatchonly = ownership.value
     expected = {
         'isvalid': True,
-        'address': address,
-        'address_type': address_type.value,
-        'pools': [pool.value for pool in pools],
+        'address': valid.address,
+        'address_type': valid.address_type.value,
+        'pools': [pool.value for pool in valid.pools],
+        'ismine': ismine,
+        'iswatchonly': iswatchonly,
     }
-    if revision is not None:
-        expected['revision'] = revision
-    assert_equal(expected, wallet.z_validateaddress(address), address)
+    if valid.revision is not None:
+        expected['revision'] = valid.revision
+    assert_equal(expected, wallet.z_validateaddress(valid.address), valid.address)
+
+
+def assert_addresses(wallet, valids, ownership):
+    """Check `wallet`'s `z_validateaddress` response for each of `valids`, to
+    all of which the wallet relates as `ownership`."""
+    for valid in valids:
+        assert_address(wallet, valid, ownership)
 
 
 def assert_invalid(wallet, address):
@@ -188,8 +224,8 @@ class WalletZValidateAddressTest(BitcoinTestFramework):
         return self.wallets
 
     def issue_addresses(self, wallet, account_uuid):
-        """Issue one address of every kind from `account_uuid`, returning a list
-        of `(address, address_type, pools, revision)`."""
+        """Issue one address of every kind `account_uuid` can derive, returning
+        a list of `ValidAddress`."""
         ua_transparent = unified_address_for(wallet, account_uuid)
         ua_orchard = unified_address_for(
             wallet, account_uuid, FIRST_SHIELDED_DIVERSIFIER, [Receiver.ORCHARD])
@@ -201,39 +237,56 @@ class WalletZValidateAddressTest(BitcoinTestFramework):
             [Receiver.SAPLING, Receiver.ORCHARD])
         sapling = wallet.z_listunifiedreceivers(ua_sapling)[Receiver.SAPLING]
         p2pkh = first_transparent_receiver(wallet, ua_transparent)
-        p2sh = wallet.z_importaddress(
-            account_uuid, MULTISIG_REDEEM_SCRIPT)['address']
         return [
-            (ua_sapling, AddressType.UNIFIED, SAPLING_POOLS, REVISION_0),
-            (ua_shielded, AddressType.UNIFIED,
-             SAPLING_POOLS + ORCHARD_POOLS, REVISION_0),
-            (ua_orchard, AddressType.UNIFIED, ORCHARD_POOLS, REVISION_0),
-            (ua_transparent, AddressType.UNIFIED,
-             TRANSPARENT_POOLS + ORCHARD_POOLS, REVISION_0),
-            (sapling, AddressType.SAPLING, SAPLING_POOLS, None),
-            (p2pkh, AddressType.P2PKH, TRANSPARENT_POOLS, None),
-            (p2sh, AddressType.P2SH, TRANSPARENT_POOLS, None),
-            (wallet.z_converttex(p2pkh), AddressType.TEX,
-             TRANSPARENT_POOLS, None),
+            ValidAddress(
+                ua_sapling, AddressType.UNIFIED, SAPLING_POOLS, REVISION_0,
+                sapling_only=True),
+            ValidAddress(
+                sapling, AddressType.SAPLING, SAPLING_POOLS, None,
+                sapling_only=True),
+            ValidAddress(
+                wallet.z_listunifiedreceivers(ua_shielded)[Receiver.SAPLING],
+                AddressType.SAPLING, SAPLING_POOLS, None, sapling_only=True),
+            ValidAddress(
+                ua_shielded, AddressType.UNIFIED,
+                SAPLING_POOLS + ORCHARD_POOLS, REVISION_0),
+            ValidAddress(
+                ua_orchard, AddressType.UNIFIED, ORCHARD_POOLS, REVISION_0),
+            ValidAddress(
+                ua_transparent, AddressType.UNIFIED,
+                TRANSPARENT_POOLS + ORCHARD_POOLS, REVISION_0),
+            ValidAddress(p2pkh, AddressType.P2PKH, TRANSPARENT_POOLS, None),
+            ValidAddress(
+                wallet.z_converttex(p2pkh), AddressType.TEX,
+                TRANSPARENT_POOLS, None),
         ]
 
     def run_test(self):
         self.sync_all()
         alice, bob = self.wallets
         alice_account = alice.z_listaccounts()[0]['account_uuid']
-        addresses = self.issue_addresses(alice, alice_account) + [
-            (FOREIGN_SAPLING_ADDRESS, AddressType.SAPLING, SAPLING_POOLS, None),
-            (SPROUT_ADDRESS, AddressType.SPROUT, SPROUT_POOLS, None),
-            (REGTEST_UNIFIED_R2, AddressType.UNIFIED,
-             SAPLING_POOLS + ORCHARD_POOLS, REVISION_2),
+        bob_account = bob.z_listaccounts()[0]['account_uuid']
+        alice_addresses = self.issue_addresses(alice, alice_account)
+        bob_addresses = self.issue_addresses(bob, bob_account)
+        bob_sapling = [a for a in bob_addresses if a.sapling_only]
+        bob_other = [a for a in bob_addresses if not a.sapling_only]
+        imported_key = [ValidAddress(
+            SAPLING_KEY_ADDRESS, AddressType.SAPLING, SAPLING_POOLS, None)]
+        # Addresses that belong to no wallet, whatever either wallet imports.
+        foreign = [
+            ValidAddress(SPROUT_ADDRESS, AddressType.SPROUT, SPROUT_POOLS, None),
+            ValidAddress(
+                REGTEST_UNIFIED_R2, AddressType.UNIFIED,
+                SAPLING_POOLS + ORCHARD_POOLS, REVISION_2),
         ]
+        valid = alice_addresses + bob_addresses + imported_key + foreign
 
         print("Phase 1: strings that are not a Zcash address are invalid")
         for wallet in (alice, bob):
             assert_invalid(wallet, '')
             assert_invalid(wallet, 'not an address')
-            for address, _, _, _ in addresses:
-                assert_invalid(wallet, address[:-1])
+            for address in valid:
+                assert_invalid(wallet, address.address[:-1])
 
         print("Phase 2: an address of another network is an error")
         for wallet in (alice, bob):
@@ -244,23 +297,70 @@ class WalletZValidateAddressTest(BitcoinTestFramework):
         for wallet in (alice, bob):
             assert_error(wallet, REGTEST_UNIFIED_R2_EXPIRING, RPC_MISC_ERROR)
 
-        print("Phase 4: every kind of address is valid, for the wallet that "
-              "issued it and for one that has never seen it")
+        print("Phase 4: a wallet can spend from its own addresses and not from "
+              "another wallet's")
+        assert_addresses(alice, alice_addresses, Ownership.SPENDABLE)
+        assert_addresses(bob, alice_addresses, Ownership.NOT_OWNED)
+        assert_addresses(bob, bob_addresses, Ownership.SPENDABLE)
+        assert_addresses(alice, bob_addresses, Ownership.NOT_OWNED)
         for wallet in (alice, bob):
-            for address, address_type, pools, revision in addresses:
-                assert_address(wallet, address, address_type, pools, revision)
+            assert_addresses(wallet, imported_key + foreign, Ownership.NOT_OWNED)
 
-        # `validateaddress` is unchanged: it accepts transparent addresses only.
-        for address, address_type, _, _ in addresses:
-            is_transparent = address_type in (AddressType.P2PKH, AddressType.P2SH)
-            assert_equal(
-                is_transparent, alice.validateaddress(address)['isvalid'], address)
+        # `validateaddress` is unchanged: it accepts transparent addresses only
+        # and says nothing about ownership.
+        for address in valid:
+            is_transparent = address.address_type == AddressType.P2PKH
+            result = alice.validateaddress(address.address)
+            assert_equal(is_transparent, result['isvalid'], address.address)
+            assert 'ismine' not in result, result
 
-        print("Phase 5: the answers survive a restart")
+        print("Phase 5: the address of an imported spending key is spendable")
+        alice.z_importkey(SAPLING_KEY)
+        assert_addresses(alice, imported_key, Ownership.SPENDABLE)
+        assert_addresses(bob, imported_key, Ownership.NOT_OWNED)
+
+        print("Phase 6: addresses of an imported viewing key are watch-only")
+        # Alice imports the Sapling viewing key of Bob's first account. She now
+        # tracks its Sapling addresses, but cannot spend from them. A unified
+        # address with an Orchard receiver stays unrecognised, because a Sapling
+        # viewing key cannot tell whose that receiver is. The key is exported
+        # for a bare Sapling address; a unified address would yield a unified
+        # viewing key, which `z_importviewingkey` does not accept.
+        bare_sapling = next(
+            a for a in bob_sapling if a.address_type == AddressType.SAPLING)
+        alice.z_importviewingkey(bob.z_exportviewingkey(bare_sapling.address))
+        assert_addresses(alice, bob_sapling, Ownership.WATCH_ONLY)
+        assert_addresses(alice, bob_other, Ownership.NOT_OWNED)
+        assert_addresses(bob, bob_addresses, Ownership.SPENDABLE)
+
+        print("Phase 7: transparent addresses imported without a private key "
+              "are watch-only")
+        imported_p2pkh = alice.z_importaddress(alice_account, PUBKEY_3)['address']
+        imported_p2sh = alice.z_importaddress(
+            alice_account, MULTISIG_REDEEM_SCRIPT)['address']
+        imported = [
+            ValidAddress(
+                imported_p2pkh, AddressType.P2PKH, TRANSPARENT_POOLS, None),
+            ValidAddress(
+                alice.z_converttex(imported_p2pkh), AddressType.TEX,
+                TRANSPARENT_POOLS, None),
+            ValidAddress(
+                imported_p2sh, AddressType.P2SH, TRANSPARENT_POOLS, None),
+        ]
+        assert_equal(True, alice.validateaddress(imported_p2sh)['isvalid'])
+        assert_addresses(alice, imported, Ownership.WATCH_ONLY)
+        assert_addresses(bob, imported, Ownership.NOT_OWNED)
+
+        print("Phase 8: the answers survive a restart")
         alice, bob = self.restart_wallets()
+        assert_addresses(alice, alice_addresses + imported_key, Ownership.SPENDABLE)
+        assert_addresses(alice, bob_sapling + imported, Ownership.WATCH_ONLY)
+        assert_addresses(alice, bob_other + foreign, Ownership.NOT_OWNED)
+        assert_addresses(bob, bob_addresses, Ownership.SPENDABLE)
+        assert_addresses(
+            bob, alice_addresses + imported_key + imported + foreign,
+            Ownership.NOT_OWNED)
         for wallet in (alice, bob):
-            for address, address_type, pools, revision in addresses:
-                assert_address(wallet, address, address_type, pools, revision)
             assert_error(wallet, MAINNET_UNIFIED, RPC_INVALID_ADDRESS_OR_KEY)
             assert_error(wallet, REGTEST_UNIFIED_R2_EXPIRING, RPC_MISC_ERROR)
 
