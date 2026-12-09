@@ -285,7 +285,9 @@ jobs:
     with:
       build_matrix: ${{ needs.setup.outputs.test_build_matrix }}
       repository: ZcashFoundation/zebra
-      default_ref: refs/heads/main
+      # Pinned to v7.3.0, the last release writing state format v29, until
+      # zallet supports the v30 format introduced by ZcashFoundation/zebra#12790.
+      default_ref: 9dbdddd62cf305d36bfd1940189e03b3e9291d98
       interop_action: zebra-interop-request
       path: zebra
       bin: zebrad
@@ -309,7 +311,9 @@ jobs:
     with:
       build_matrix: ${{ needs.setup.outputs.extra_build_matrix }}
       repository: ZcashFoundation/zebra
-      default_ref: refs/heads/main
+      # Pinned to v7.3.0, the last release writing state format v29, until
+      # zallet supports the v30 format introduced by ZcashFoundation/zebra#12790.
+      default_ref: 9dbdddd62cf305d36bfd1940189e03b3e9291d98
       interop_action: zebra-interop-request
       path: zebra
       bin: zebrad
