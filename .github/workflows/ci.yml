@@ -374,7 +374,8 @@ jobs:
     with:
       build_matrix: ${{ needs.setup.outputs.test_build_matrix }}
       repository: zcash/zallet
-      default_ref: refs/heads/main
+      # zcash/zallet#1004 (CI mirror of zcash/zallet#806).
+      default_ref: 34cab9601ba4f99ce2b1da4e5421c8347dfbeeac
       interop_action: zallet-interop-request
       path: zallet
       bin: zallet
@@ -395,7 +396,8 @@ jobs:
     with:
       build_matrix: ${{ needs.setup.outputs.extra_build_matrix }}
       repository: zcash/zallet
-      default_ref: refs/heads/main
+      # zcash/zallet#1004 (CI mirror of zcash/zallet#806).
+      default_ref: 34cab9601ba4f99ce2b1da4e5421c8347dfbeeac
       interop_action: zallet-interop-request
       path: zallet
       bin: zallet
