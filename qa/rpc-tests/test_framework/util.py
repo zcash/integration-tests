@@ -65,6 +65,8 @@ NU6_BRANCH_ID = 0xC8E71055
 NU6_1_BRANCH_ID = 0x4DEC4DF0
 NU6_2_BRANCH_ID = 0x5437f330
 NU6_3_BRANCH_ID = 0x37A5165B
+NU7_BRANCH_ID = 0x77190AD9
+NU8_BRANCH_ID = 0x42E13092
 
 # The maximum number of nodes a single test can spawn
 MAX_NODES = 8
@@ -1759,6 +1761,17 @@ def nu_activation_ironwood_at(height: int) -> dict:
     if height < 2:
         raise ValueError("NU6.3 height must be >= 2 to leave an Orchard era")
     return {"NU5": 1, "NU6": 1, "NU6.1": 1, "NU6.2": 1, "NU6.3": height}
+
+
+def nu_activation_nu8_at(height: int) -> dict:
+    """Activation heights with NU5..NU7 at height 1 and NU8 at `height`.
+
+    NU8 needs zebrad 8.0.0 or later. As with the Ironwood helpers, pass this to
+    BOTH `ZebraArgs.activation_heights` and `ZalletArgs.activation_heights`."""
+    if height < 1:
+        raise ValueError("NU8 cannot activate at the genesis block")
+    return {"NU5": 1, "NU6": 1, "NU6.1": 1, "NU6.2": 1, "NU6.3": 1,
+            "NU7": 1, "NU8": height}
 
 
 def assert_shieldcoinbase_preflight_shape(result: dict) -> None:

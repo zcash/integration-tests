@@ -281,6 +281,7 @@ NEW_SCRIPTS= [
     'wallet_ironwood_views.py',
     'wallet_ironwood_conservation.py',
     'wallet_ironwood_negatives.py',
+    'wallet_nu8_activation.py',
     # vv Tests less than 2m vv
     'wallet_ironwood.py',
     'wallet_changeaddresses.py',
@@ -300,6 +301,7 @@ NEW_SCRIPTS= [
     'indexer.py',
     'decodescript.py',
     'feature_nu6_1.py',
+    'feature_nu8.py',
     'nuparams.py',
     'getmininginfo.py',
     'zcashd_key_import.py',
