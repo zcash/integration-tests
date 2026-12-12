@@ -2068,6 +2068,31 @@ def wait_for_wallet_sync(node, wallet, timeout: int = 60) -> None:
     raise AssertionError("wallet did not sync to node tip within %ss" % timeout)
 
 
+def wait_for_wallet_status_synced(node, wallet, timeout: int = 60) -> dict:
+    """Block until `wallet` reports itself fully synced to `node`'s current
+    tip, and return that `getwalletstatus` result.
+
+    Stricter than `wait_for_wallet_sync`, which only compares the wallet's tip:
+    a wallet with a rescan still queued has already caught its tip up. Here the
+    wallet must also be fully synced up to that tip, have no sync work
+    remaining, and not be locked for syncing.
+    """
+    deadline = time.time() + timeout
+    status = None
+    while time.time() < deadline:
+        target = node.getblockcount()
+        status = wallet.getwalletstatus()
+        if (status.get('wallet_tip', {}).get('height') == target
+                and status.get('fully_synced_height') == target
+                and 'sync_work_remaining' not in status
+                and not status['locked']):
+            return status
+        time.sleep(0.5)
+    raise AssertionError(
+        "wallet was not fully synced to the node tip within {}s; last status: "
+        "{}".format(timeout, status))
+
+
 def wait_for_account_spendable(wallet: RpcProxy, account_uuid: str, pool: Pool,
                                min_zat: int = 1, minconf: int = 1,
                                timeout: int = 120) -> int:
