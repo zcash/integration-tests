@@ -1761,6 +1761,29 @@ def nu_activation_ironwood_at(height: int) -> dict:
     return {"NU5": 1, "NU6": 1, "NU6.1": 1, "NU6.2": 1, "NU6.3": height}
 
 
+def nu_activation_nu8_at(height: int) -> dict:
+    """Activation heights with NU5..NU6.3 at height 1 and NU7 and NU8 deferred
+    to `height`. This creates an era in which value may still enter the Sapling
+    pool (heights 1..height-1) followed by one in which ZIP 219 forbids it
+    (>= `height`), so a test can cross the boundary on one chain.
+
+    NU7 is given the same height because zallet resolves an upgrade missing
+    from `regtest_nuparams` to the height of the next one listed, whereas zebrad
+    leaves it unscheduled; naming it keeps the two in agreement.
+
+    As with `nu_activation_all_at_1_with_ironwood`, pass this to BOTH
+    `ZebraArgs.activation_heights` and `ZalletArgs.activation_heights`."""
+    if height < 2:
+        raise ValueError("NU8 height must be >= 2 to leave a pre-NU8 era")
+    return {"NU5": 1, "NU6": 1, "NU6.1": 1, "NU6.2": 1, "NU6.3": 1,
+            "NU7": height, "NU8": height}
+
+
+# The JSON-RPC error code zallet returns for a request whose parameters are
+# invalid (`RPC_INVALID_PARAMETER` in zcashd).
+RPC_INVALID_PARAMETER = -8
+
+
 def assert_shieldcoinbase_preflight_shape(result: dict) -> None:
     """Assert the `z_shieldcoinbase` pre-flight response has the zcashd-shaped
     fields with the right types:
