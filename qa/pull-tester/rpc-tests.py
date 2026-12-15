@@ -270,6 +270,7 @@ NEW_SCRIPTS= [
     # cross-pool sends, so they mine several coinbase-maturity windows.
     'wallet_ironwood_orchard_turnstile.py',
     'wallet_ironwood_activation.py',
+    'wallet_zip219_sapling_deposits.py',
     # vv Tests less than 7m vv
     # The two-shield Ironwood tests each mine two coinbase-maturity windows.
     'wallet_ironwood_crosspool.py',
