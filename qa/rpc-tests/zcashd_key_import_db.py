@@ -88,6 +88,9 @@ def load_db_view(wallet_db_path):
             128-byte ak||nk||ovk||dk blobs known to the wallet, drawn from
             `ext_zallet_keystore_standalone_sapling_keys.dfvk` and from
             decoded `accounts.ufvk` rows that carry a sapling receiver.
+        account_sapling_dfvks : set[bytes]
+            The subset of `sapling_dfvks` drawn from `accounts.ufvk`: the
+            sapling keys some account scans with.
         orchard_fvks : set[bytes]
             96-byte orchard FVKs drawn from `accounts.ufvk` rows that carry
             an orchard receiver.
@@ -107,12 +110,14 @@ def load_db_view(wallet_db_path):
                 transparent_addrs.add(cached)
 
         sapling_dfvks = set()
+        account_sapling_dfvks = set()
         orchard_fvks = set()
         for (ufvk,) in con.execute("SELECT ufvk FROM accounts WHERE ufvk IS NOT NULL"):
             try:
                 sap = sapling_dfvk_from_unified_fvk(ufvk)
                 if sap is not None:
                     sapling_dfvks.add(sap)
+                    account_sapling_dfvks.add(sap)
                 orc = orchard_fvk_from_unified_fvk(ufvk)
                 if orc is not None:
                     orchard_fvks.add(orc)
@@ -134,6 +139,7 @@ def load_db_view(wallet_db_path):
     return {
         "transparent_addrs": transparent_addrs,
         "sapling_dfvks": sapling_dfvks,
+        "account_sapling_dfvks": account_sapling_dfvks,
         "orchard_fvks": orchard_fvks,
         "sapling_keystore_count": sapling_keystore_count,
     }
@@ -305,13 +311,21 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
                       sapling_keystore_ok, detail)
 
             # Standalone sapling viewing keys (zcashd `z_importviewingkey`)
-            # are not migrated: zallet has no home for a viewing-only sapling
-            # key outside an account. This is an accepted limitation, so it
-            # is recorded as SKIP rather than asserted.
+            # are migrated as view-only accounts, so each must appear in
+            # `accounts.ufvk`. The keystore is not consulted: it holds
+            # spending keys only.
             if ImportedKeyKind.SAPLING_VIEWING in imported:
-                addr = imported[ImportedKeyKind.SAPLING_VIEWING]['address']
-                reporter.skip("phase %d sapling viewing dfvk: %s" % (phase, addr),
-                     "SKIPPED - sapling viewing keys are dropped by migration (accepted)")
+                entry = imported[ImportedKeyKind.SAPLING_VIEWING]
+                addr = entry['address']
+                try:
+                    dfvk = sapling_dfvk_from_extfvk(entry['key'])
+                except ValueError as e:
+                    reporter.check("phase %d sapling viewing dfvk: %s" % (phase, addr),
+                          False, "could not decode viewing key: %s" % e)
+                    continue
+                present = dfvk in view["account_sapling_dfvks"]
+                reporter.check("phase %d sapling viewing dfvk: %s" % (phase, addr),
+                      present, "present" if present else "MISSING")
 
             # Sprout keys: explicitly recorded as skipped so the gap is
             # visible in the report. Zallet has no storage for them.
