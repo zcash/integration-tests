@@ -18,6 +18,25 @@ On every pull request and push to `main`, CI:
 3. **Reports results** back to the triggering repository when invoked via
    cross-repo dispatch.
 
+## Binaries per request
+
+Pull requests and pushes to this repository build every binary. A cross-repo
+dispatch builds only the binaries its project's tests drive, so that a build or
+test failure in an unrelated project cannot fail the request:
+
+| Request | Builds | Runs |
+|---------|--------|------|
+| `zebra-interop-request` | `zebrad`, `zallet` | Tests that do not start `zainod` |
+| `zallet-interop-request` | `zebrad`, `zallet` | Tests that do not start `zainod` |
+| `zaino-interop-request` | `zebrad`, `zainod` | Tests that do not run `zallet` |
+
+Each test's binaries are declared in `qa/pull-tester/rpc-tests.py`: a test that
+starts `zainod` goes in `ZAINOD_SCRIPTS`, and a test that never runs `zallet`
+(no wallets, and `cache_behavior = 'clean'`, since building the cached chain
+runs `zallet`) goes in `ZALLET_FREE_SCRIPTS`. A unit test checks both lists
+against the test sources. The mapping from request to binaries is
+`REQUEST_BINARIES` in `.github/scripts/set_rpc_test_shards.py`.
+
 ## Platform matrix
 
 | Platform | Required | Tests |

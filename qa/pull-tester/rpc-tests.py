@@ -337,6 +337,44 @@ EXTENDED_SCRIPTS = [
     'wallet_db_flush.py',
 ]
 
+# The binaries under test. Every test needs zebrad; the lists below say which
+# tests also need zainod or zallet, so CI can skip a test on a run that does not
+# build one of its binaries (see `set_rpc_test_shards.py`).
+ZEBRAD = 'zebrad'
+ZAINOD = 'zainod'
+ZALLET = 'zallet'
+ALL_BINARIES = frozenset({ZEBRAD, ZAINOD, ZALLET})
+
+# Tests that start zainod (`num_indexers > 0`).
+ZAINOD_SCRIPTS = [
+    'indexer.py',
+]
+
+# Tests that never run zallet: they set `num_wallets = 0`, call no zallet
+# subcommand, and use `cache_behavior = 'clean'`, because building the cached
+# chain runs zallet. Every other test needs zallet.
+ZALLET_FREE_SCRIPTS = [
+    'feature_backup_non_finalized_state.py',
+    'feature_nu6.py',
+    'feature_nu6_1.py',
+    'feature_nu8.py',
+    'fix_block_commitments.py',
+    'getmininginfo.py',
+    'getrawtransaction_sidechain.py',
+    'indexer.py',
+    'nuparams.py',
+]
+
+def required_binaries(script):
+    """The binaries a test list entry (a script name, maybe with args) needs."""
+    name = script.split()[0]
+    binaries = {ZEBRAD}
+    if name in ZAINOD_SCRIPTS:
+        binaries.add(ZAINOD)
+    if name not in ZALLET_FREE_SCRIPTS:
+        binaries.add(ZALLET)
+    return frozenset(binaries)
+
 # Exclude DISABLED_SCRIPTS from the lists that actually get run, matching on
 # the script filename so entries with extra args (e.g. 'foo.py --bar') are
 # covered too. ALL_SCRIPTS above is left complete so a disabled test can

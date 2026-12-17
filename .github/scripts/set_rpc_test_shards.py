@@ -4,10 +4,14 @@
 # and print the result as a JSON list of `{"shard": ..., "rpc_tests": [...]}`
 # objects for the RPC test job matrix in `ci.yml`.
 #
+# With `--binaries`, print instead the JSON list of binaries this run builds.
+#
 # Environment:
-#   IS_INTEROP_REQUEST  "true" when CI was triggered by a tested project's
-#                       `*-interop-request`; only the new tests run then.
+#   EVENT_ACTION  The triggering event's `github.event.action`. On a tested
+#                 project's `*-interop-request` only the new tests run, and only
+#                 those whose binaries that request builds.
 
+import argparse
 import importlib
 import json
 import os
@@ -23,15 +27,37 @@ rpc_tests = importlib.import_module("rpc-tests")
 # get one shard each, on top of these.
 SHARDS = 10
 
+# The binaries each interop request builds. A request builds its own project and
+# what that project's tests drive, and skips the rest, whose build and test
+# failures are unrelated to it (issue #216). Any other event
+# builds every binary.
+REQUEST_BINARIES: dict[str, frozenset[str]] = {
+    "zebra-interop-request": frozenset({rpc_tests.ZEBRAD, rpc_tests.ZALLET}),
+    "zallet-interop-request": frozenset({rpc_tests.ZEBRAD, rpc_tests.ZALLET}),
+    "zaino-interop-request": frozenset({rpc_tests.ZEBRAD, rpc_tests.ZAINOD}),
+}
+
+
+def binaries_for(event_action: str) -> frozenset[str]:
+    """The binaries a run triggered by `event_action` builds."""
+    all_binaries: frozenset[str] = rpc_tests.ALL_BINARIES
+    return REQUEST_BINARIES.get(event_action, all_binaries)
+
 
 class Shard(TypedDict):
     shard: str
     rpc_tests: list[str]
 
 
-def assign_shards(is_interop_request: bool) -> list[Shard]:
-    old_tests: list[str] = rpc_tests.BASE_SCRIPTS + rpc_tests.ZMQ_SCRIPTS
-    new_tests: list[str] = rpc_tests.NEW_SCRIPTS
+def assign_shards(
+    is_interop_request: bool,
+    binaries: frozenset[str] = rpc_tests.ALL_BINARIES,
+) -> list[Shard]:
+    def runnable(tests: list[str]) -> list[str]:
+        return [t for t in tests if rpc_tests.required_binaries(t) <= binaries]
+
+    old_tests = runnable(rpc_tests.BASE_SCRIPTS + rpc_tests.ZMQ_SCRIPTS)
+    new_tests = runnable(rpc_tests.NEW_SCRIPTS)
 
     # While we are getting the existing tests to pass, skip tests that are not
     # expected to pass; this makes it easier to distinguish expected failures
@@ -71,7 +97,7 @@ def assign_shards(is_interop_request: bool) -> list[Shard]:
     # we can't run them in parallel, or fail intermittently so we run them
     # separately to enable not requiring that they pass.
     if not is_interop_request:
-        serial: list[str] = rpc_tests.SERIAL_SCRIPTS + rpc_tests.FLAKY_SCRIPTS
+        serial = runnable(rpc_tests.SERIAL_SCRIPTS + rpc_tests.FLAKY_SCRIPTS)
         test_list.extend(
             {"shard": test, "rpc_tests": [test]} for test in serial
         )
@@ -80,8 +106,21 @@ def assign_shards(is_interop_request: bool) -> list[Shard]:
 
 
 def main() -> None:
-    is_interop_request = os.environ.get("IS_INTEROP_REQUEST") == "true"
-    print(json.dumps(assign_shards(is_interop_request)))
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--binaries",
+        action="store_true",
+        help="print the binaries this run builds instead of the shards",
+    )
+    args = parser.parse_args()
+
+    event_action = os.environ.get("EVENT_ACTION", "")
+    binaries = binaries_for(event_action)
+    if args.binaries:
+        print(json.dumps(sorted(binaries)))
+    else:
+        interop = event_action.endswith("-interop-request")
+        print(json.dumps(assign_shards(interop, binaries)))
 
 
 if __name__ == "__main__":
