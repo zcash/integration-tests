@@ -54,12 +54,25 @@ RE_FORTIFY_USED = re.compile('Binary compiled with FORTIFY_SOURCE support.*Yes')
 
 CXX_BINARIES = [
 ]
-RUST_BINARIES = [
-    'src/zebrad',
-    'src/zainod',
-    'src/zallet',
-    'src/zallet-zebra',
-]
+
+# The files each binary under test ships. `zallet` is the pure-Rust launcher: it
+# has no C dependencies, so it carries no stack-canary symbol. The real wallet
+# work runs in the per-backend binaries (`zallet-zebra`), which link the C
+# libraries (BDB, secp256k1) and are canary-checked in full.
+BINARY_FILES = {
+    'zebrad': {'canary': ['src/zebrad'], 'no_canary': []},
+    'zainod': {'canary': ['src/zainod'], 'no_canary': []},
+    'zallet': {'canary': ['src/zallet-zebra'], 'no_canary': ['src/zallet']},
+}
+
+def binaries_under_test():
+    """The binaries in the space-separated `BINARIES` environment variable
+    (as CI sets it for runs that skip a binary), or all of them."""
+    names = os.environ.get('BINARIES', '').split() or list(BINARY_FILES)
+    unknown = [n for n in names if n not in BINARY_FILES]
+    if unknown:
+        raise ValueError('Unknown binaries in BINARIES: %s' % unknown)
+    return names
 
 def test_rpath_runpath(filename):
     output = subprocess.check_output(
@@ -92,12 +105,9 @@ def check_security_hardening():
     ret = True
 
     # PIE, RELRO, Canary, and NX are tested by `contrib/devtools/security-check.py`.
-    # `zallet` is the pure-Rust launcher: it has no C dependencies, so it carries no
-    # stack-canary symbol and is checked with --allow-no-canary. The real wallet work
-    # runs in the per-backend binaries (`zallet-zebra`), which link the
-    # C libraries (BDB, secp256k1) and are canary-checked in full.
-    bin_programs = ['src/zebrad', 'src/zainod', 'src/zallet-zebra']
-    no_canary_programs = ['src/zallet']
+    binaries = binaries_under_test()
+    bin_programs = [f for b in binaries for f in BINARY_FILES[b]['canary']]
+    no_canary_programs = [f for b in binaries for f in BINARY_FILES[b]['no_canary']]
     bin_scripts = []
 
     print(f"Checking binary security of {bin_programs + no_canary_programs + bin_scripts}...")
@@ -117,7 +127,7 @@ def check_security_hardening():
         if not magic.startswith(b'\x7fELF'):
             return ret
 
-    for bin in CXX_BINARIES + RUST_BINARIES:
+    for bin in CXX_BINARIES + bin_programs + no_canary_programs:
         ret &= test_rpath_runpath(bin)
 
     # NOTE: checksec.sh does not reliably determine whether FORTIFY_SOURCE

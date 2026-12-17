@@ -137,6 +137,7 @@ jobs:
       rpc_test_names: ${{ steps.set-matrices.outputs.rpc_test_names }}
       rpc_test_shards: ${{ steps.set-rpc-tests.outputs.rpc_test_shards }}
       rpc_test_shards_matrix: ${{ steps.set-rpc-tests.outputs.rpc_test_shards_matrix }}
+      binaries: ${{ steps.set-rpc-tests.outputs.binaries }}
 
     steps:
       - name: Select the test branch
@@ -240,11 +241,16 @@ jobs:
           jq -r -n 'env.CFG | fromjson | [.data[] | select(.test_os and .required)] | @json "rpc_test_matrix=\(.)"' >> $GITHUB_OUTPUT
           jq -r -n 'env.CFG | fromjson | [.data[] | select(.test_os and .required) | .name] | @json "rpc_test_names=\(.)"' >> $GITHUB_OUTPUT
 
+      # An interop request builds only the binaries its project's tests drive
+      # (issue #216), and runs only the tests those binaries can run. Every other
+      # event builds all of them.
       - id: set-rpc-tests
         env:
-          IS_INTEROP_REQUEST: ${{ endsWith(github.event.action, '-interop-request') }}
+          EVENT_ACTION: ${{ github.event.action }}
           RPC_MATRIX_JSON: ${{ steps.set-matrices.outputs.rpc_test_matrix }}
         run: |
+          BINARIES_JSON=$(python3 ./.github/scripts/set_rpc_test_shards.py --binaries)
+          echo "$BINARIES_JSON" | jq -r '@json "binaries=\(.)"' >> $GITHUB_OUTPUT
           RPC_SHARDS_JSON=$(python3 ./.github/scripts/set_rpc_test_shards.py)
           echo "$RPC_SHARDS_JSON" | jq -r '[.[] | .shard] | @json "rpc_test_shards=\(.)"' >> $GITHUB_OUTPUT
           echo -e "$RPC_MATRIX_JSON\n$RPC_SHARDS_JSON" | jq -r -s 'add | @json "rpc_test_shards_matrix=\(.)"' >> $GITHUB_OUTPUT
@@ -270,7 +276,8 @@ jobs:
   # macOS). The test jobs depend only on the `build-<bin>` jobs, so they no
   # longer wait for the build-only platforms. The `if` guards skip a call when
   # its slice of the matrix is empty (possible for a platform-filtered interop
-  # request), which avoids an empty build matrix.
+  # request), which avoids an empty build matrix, and when the run does not
+  # build that binary (see `binaries` in the setup job).
   build-zebra:
     needs: setup
     if: ${{ needs.setup.outputs.test_build_matrix != '[]' }}
@@ -318,7 +325,7 @@ jobs:
 
   build-zaino:
     needs: setup
-    if: ${{ needs.setup.outputs.test_build_matrix != '[]' }}
+    if: ${{ needs.setup.outputs.test_build_matrix != '[]' && contains(fromJSON(needs.setup.outputs.binaries), 'zainod') }}
     # actions: write lets build-binary.yml prune old binary caches (issue #156).
     permissions:
       contents: read
@@ -338,7 +345,7 @@ jobs:
 
   build-zaino-extra:
     needs: setup
-    if: ${{ needs.setup.outputs.extra_build_matrix != '[]' }}
+    if: ${{ needs.setup.outputs.extra_build_matrix != '[]' && contains(fromJSON(needs.setup.outputs.binaries), 'zainod') }}
     # actions: write lets build-binary.yml prune old binary caches (issue #156).
     permissions:
       contents: read
@@ -358,7 +365,7 @@ jobs:
 
   build-zallet:
     needs: setup
-    if: ${{ needs.setup.outputs.test_build_matrix != '[]' }}
+    if: ${{ needs.setup.outputs.test_build_matrix != '[]' && contains(fromJSON(needs.setup.outputs.binaries), 'zallet') }}
     # actions: write lets build-binary.yml prune old binary caches (issue #156).
     permissions:
       contents: read
@@ -379,7 +386,7 @@ jobs:
 
   build-zallet-extra:
     needs: setup
-    if: ${{ needs.setup.outputs.extra_build_matrix != '[]' }}
+    if: ${{ needs.setup.outputs.extra_build_matrix != '[]' && contains(fromJSON(needs.setup.outputs.binaries), 'zallet') }}
     # actions: write lets build-binary.yml prune old binary caches (issue #156).
     permissions:
       contents: read
@@ -406,6 +413,13 @@ jobs:
       - build-zebra
       - build-zaino
       - build-zallet
+    # build-zaino or build-zallet is skipped on a run that does not build that
+    # binary; build-zebra is skipped only when there is nothing to test.
+    if: >-
+      ${{ !cancelled()
+      && needs.build-zebra.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.build-zaino.result)
+      && contains(fromJSON('["success", "skipped"]'), needs.build-zallet.result) }}
     runs-on: ${{ matrix.test_os }}
     container:
       image: ${{ matrix.container }}
@@ -455,12 +469,14 @@ jobs:
           path: ./src
 
       - name: Download zainod artifact
+        if: contains(fromJSON(needs.setup.outputs.binaries), 'zainod')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: zainod-${{ matrix.name }}
           path: ./src
 
       - name: Download zallet artifact
+        if: contains(fromJSON(needs.setup.outputs.binaries), 'zallet')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: zallet-${{ matrix.name }}
@@ -471,6 +487,7 @@ jobs:
         shell: bash
         env:
           FILE_EXT: ${{ matrix.file_ext }}
+          BINARIES: ${{ join(fromJSON(needs.setup.outputs.binaries), ' ') }}
         run: ./.github/scripts/make-zcash-artifacts-executable.sh
 
       - name: Run sec-hard test
@@ -478,6 +495,7 @@ jobs:
         run: python3 ./qa/zcash/full_test_suite.py sec-hard
         env:
           HOST: ${{ matrix.host }}
+          BINARIES: ${{ join(fromJSON(needs.setup.outputs.binaries), ' ') }}
 
       - uses: ./.github/actions/finish-interop
         if: always()
@@ -530,6 +548,15 @@ jobs:
       - build-zaino
       - build-zallet
       - rpc-depends
+    # See sec-hard. The shard list is empty when the run builds no binary any
+    # test can run with.
+    if: >-
+      ${{ !cancelled()
+      && needs.build-zebra.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.build-zaino.result)
+      && contains(fromJSON('["success", "skipped"]'), needs.build-zallet.result)
+      && needs.rpc-depends.result == 'success'
+      && needs.setup.outputs.rpc_test_shards != '[]' }}
     runs-on: ${{ matrix.test_os }}
     container:
       image: ${{ matrix.container }}
@@ -606,12 +633,14 @@ jobs:
           path: ./src
 
       - name: Download zainod artifact
+        if: contains(fromJSON(needs.setup.outputs.binaries), 'zainod')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: zainod-${{ matrix.name }}
           path: ./src
 
       - name: Download zallet artifact
+        if: contains(fromJSON(needs.setup.outputs.binaries), 'zallet')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: zallet-${{ matrix.name }}
@@ -622,6 +651,7 @@ jobs:
         shell: bash
         env:
           FILE_EXT: ${{ matrix.file_ext }}
+          BINARIES: ${{ join(fromJSON(needs.setup.outputs.binaries), ' ') }}
         run: ./.github/scripts/make-zcash-artifacts-executable.sh
 
       # Vendored BDB 6.2 db_dump (shipped in the zallet artifact) goes on PATH

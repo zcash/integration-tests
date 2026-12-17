@@ -7,14 +7,17 @@
 #
 # Inputs (environment):
 #   FILE_EXT  executable suffix, e.g. ".exe" (optional, default empty)
+#   BINARIES  space-separated binaries this run downloaded (optional, default
+#             "zebrad zainod zallet")
 
 set -euo pipefail
 
 ext="${FILE_EXT:-}"
+binaries="${BINARIES:-zebrad zainod zallet}"
 
-chmod +x "./src/zebrad$ext"
-chmod +x "./src/zainod$ext"
-chmod +x "./src/zallet$ext"
+for bin in $binaries; do
+    chmod +x "./src/$bin$ext"
+done
 if [ -f "./src/zallet-zebra$ext" ]; then
     chmod +x "./src/zallet-zebra$ext"
 fi
