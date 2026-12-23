@@ -47,6 +47,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.ufvk_decode import (
     orchard_fvk_from_unified_fvk,
     sapling_dfvk_from_extfvk,
+    sapling_dfvk_from_unified_fvk,
     selftest as ufvk_decode_selftest,
 )
 from test_framework.util import (
@@ -214,6 +215,22 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
         # Each standalone Sapling address in this fixture is the default
         # address of a distinct key, including the imported keys.
         seen_sapling_dfvks = set()
+        expected_keystore_dfvks = set()
+
+        def check_sapling_dfvk(label, dfvk, *, spending, has_account=True):
+            assert_true(dfvk not in seen_sapling_dfvks, "Duplicate fixture DFVK for %s" % label)
+            seen_sapling_dfvks.add(dfvk)
+            if spending:
+                expected_keystore_dfvks.add(dfvk)
+            owners = view["sapling_accounts"].get(dfvk, [])
+            spend_flags = [has_key for _, has_key in owners]
+            expected_flags = [spending] if has_account else []
+            # Even an empty keystore row is unexpected for a viewing-only key.
+            nonempty = view["keystore_dfvks"].get(dfvk)
+            keystore_ok = nonempty is True if spending else nonempty is None
+            reporter.check(label, spend_flags == expected_flags and keystore_ok,
+                  "accounts=%d, spend flags=%s, nonempty encrypted key=%s" % (
+                      len(owners), spend_flags, nonempty))
 
         def check_sapling_key(label, viewing_key, *, spending):
             try:
@@ -221,16 +238,7 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
             except ValueError as e:
                 reporter.check(label, False, "could not decode viewing key: %s" % e)
                 return
-            assert_true(dfvk not in seen_sapling_dfvks, "Duplicate fixture DFVK for %s" % label)
-            seen_sapling_dfvks.add(dfvk)
-            owners = view["sapling_accounts"].get(dfvk, [])
-            spend_flags = [has_key for _, has_key in owners]
-            # Even an empty keystore row is unexpected for a viewing-only key.
-            nonempty = view["keystore_dfvks"].get(dfvk)
-            keystore_ok = nonempty is True if spending else nonempty is None
-            reporter.check(label, spend_flags == [spending] and keystore_ok,
-                  "accounts=%d, spend flags=%s, nonempty encrypted key=%s" % (
-                      len(owners), spend_flags, nonempty))
+            check_sapling_dfvk(label, dfvk, spending=spending)
 
         # === HD sapling addresses (FVK-based) ===
         # This fixture's z_getnewaddress keys migrate as standalone spending
@@ -265,6 +273,19 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
             present = fvk in view["orchard_fvks"]
             reporter.check("HD orchard FVK (%s)" % short,
                   present, "present" if present else "MISSING")
+
+        # === Unified account Sapling keys ===
+        # The keystore holds both the external and the internal (change) key.
+        # Only the external key appears in `accounts.ufvk`.
+        print("Verifying unified account sapling FVKs...")
+        for entry in manifest['all_viewing_keys']['orchard']:
+            short = "%s...%s" % (entry['address'][:20], entry['address'][-8:])
+            external = sapling_dfvk_from_unified_fvk(entry['viewing_key'])
+            assert_true(external is not None, "Fixture UFVK lacks a Sapling key: " + short)
+            check_sapling_dfvk("UA external sapling dfvk (%s)" % short, external, spending=True)
+            check_sapling_dfvk("UA internal sapling dfvk (%s)" % short,
+                               bytes.fromhex(entry['internal_sapling_dfvk']),
+                               spending=True, has_account=False)
 
         # === Imported keys from each phase ===
         # All four transparent flavours land in the same `addresses` table
@@ -311,6 +332,12 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
                     addr = imported[kind]['address']
                     reporter.skip("phase %d %s: %s" % (phase, kind, addr),
                          "SKIPPED - sprout not supported by zallet")
+
+        # Missing rows fail their own checks above. Reject any extra ones.
+        unexpected = view["keystore_dfvks"].keys() - expected_keystore_dfvks
+        reporter.check("no unexpected standalone-sapling keystore rows", not unexpected,
+              "expected %d, unexpected: %s" % (
+                  len(expected_keystore_dfvks), sorted(d.hex() for d in unexpected)))
 
         # === Report results ===
         reporter.finish()
