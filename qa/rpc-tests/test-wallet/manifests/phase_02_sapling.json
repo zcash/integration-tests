@@ -79,7 +79,16 @@
         "viewing_key": "ZiVtWuHmWvaNMhZumdaVtqumUK1785YMkJG3otWn6unPGKaxRFn2rxzGeS7WBD3pnq71ZUSrEHHtsrQwBVD15DjtnVfaaEwvA"
       }
     ],
-    "sapling": [],
+    "sapling": [
+      {
+        "address": "zregtestsapling1xxl33x5gstqwxxe573ay3ehdrlw4rdnzhfcgj0s6v36tsrm2ghzfq4rsjk88xnhpuhmdgzy8y3e",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqsqqpqzslk2qhsagsq5v53d4d3nw7qu8ngrp3qfkuqh754kyhmj8yesk6kz8c79k2qymla09qerk0hljhgdchku7gjgagvtwu4g8gtx677w3gs7ejsxxn54fjv56wznqy9qu7vsatk9tvevyg3f3w9jh8qgknhj2khrv92mk05rmkgjl39uvcfvf5mgkxvelh3hfstmulg242yq4y7k7m03yvnpref507636507pv2u6xl6sfk3a4szxa4p4gfrknqzqkqgj6jlp6"
+      },
+      {
+        "address": "zregtestsapling1la967fuhtqlew9k639vvt0g5yfx4fe3f5yzjvh956n4ktgm7ryvjnt3w70ftuhraxa7qxfvjclg",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgq5qqpqqn8ylzmd60ft6l65wv6pmk5s2lvpdewxcv2l4hyg8s3g2rl78as9ywh8lmark3jfjtfg8f9hyfehnw4gaa33v89va9fr27mwc4ffvs9fr6nzungd684hkjdueqad7ajwr7t980yq6dxqaezsvzjxa24wf6f76xp7rzgja8nkshxdlf9xk7n63q2z7aur0tf6sgva29detzc5spfu4wdrddqxclapreyqmujr5j27t4gs8w26n2w2mpk9s4jt905hs4sfttd"
+      }
+    ],
     "orchard": []
   },
   "transactions": [
@@ -305,6 +314,7 @@
       "label": "imported_sprout_vk_phase2"
     },
     "sapling_spending": {
+      "viewing_key": "zxviewregtestsapling1qwa8286nqyqqpqxtdhh76tgm36028zkc5fwmyya6dlmhmwuadxat2wf8yqxmsc3df2mhsdmg40r5jswqwgg55vghngu8rcsteyw5wa0s43czv6mahfjnkdg9v3kzecgz3nq3k7pjh764t77ftcu0e9ltxtwgayvw0uapqj3s09xzsgk6t0f2vgzrsy4mxz08demaapeejf8t3qfavqjff5vtme08s8juz6x3dd4jgmrvna58wa2p54yc3ht9y8zumyjfrvs8nnqyr3svlcf0j",
       "address": "zregtestsapling1ypwnsnd6r6np03nzfnyqagnnlec6p95853khk982nu2s2qxyxmkaue7uw620v8vvz3enx58lfa4",
       "key": "secret-extended-key-regtest1qwa8286nqyqqpqxtdhh76tgm36028zkc5fwmyya6dlmhmwuadxat2wf8yqxmsc3dfg09ezvd8g5ayncr5thrs252nt0d7f3u6zveuvjedleakhg2m4dspjucxqvkh2fjekcslh0jwyd3zj94x00uxmkwljushv46mzumlyqx09xzsgk6t0f2vgzrsy4mxz08demaapeejf8t3qfavqjff5vtme08s8juz6x3dd4jgmrvna58wa2p54yc3ht9y8zumyjfrvs8nnqyr3skwtqat",
       "label": "imported_sapling_sk_phase2"

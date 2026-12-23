@@ -314,6 +314,7 @@
       "label": "imported_sprout_vk_phase4"
     },
     "sapling_spending": {
+      "viewing_key": "zxviewregtestsapling1q0phkvs9qyqqpq84qn6w9ts2d8tvq26w3hwcfeu3wshhw4q5lgj8hg9t2wr0krydzsnetfp8hnndds4s6ywg9jyypsthdp56ttpnvpte72y2exh5pxzkjyz5hnmg6afe6vxfm2ctcgscu3ets6ej0xakvj5eusg82xzqzher0d2gytfpmmzhezeztpxmn0s8h7zq7cgc4mgc4vpmxv5zxrvgnruy2vensa5kjprze78jju6la8m4tgkw26v3zpn43lxkfjcwlrxdnkskmv6rw",
       "address": "zregtestsapling1vxhz7layfwrzdjc9ejntp9tupd4al7juhyn8y6qeh23k9yukurfn59hxkmyj2jpjlnzsuzy43ad",
       "key": "secret-extended-key-regtest1q0phkvs9qyqqpq84qn6w9ts2d8tvq26w3hwcfeu3wshhw4q5lgj8hg9t2wr0krydznjrqzlrgfwmsxcf8vr6e67v4y55v7e8yzfus4945y64rfku5aqqv4cty8lh2fyljyepwf5e8rst9y6m8apnv67z4djry7y6j92nqpg20d2gytfpmmzhezeztpxmn0s8h7zq7cgc4mgc4vpmxv5zxrvgnruy2vensa5kjprze78jju6la8m4tgkw26v3zpn43lxkfjcwlrxdnkscurdav",
       "label": "imported_sapling_sk_phase4"

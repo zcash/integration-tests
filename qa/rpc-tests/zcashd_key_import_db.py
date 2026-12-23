@@ -47,7 +47,6 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.ufvk_decode import (
     orchard_fvk_from_unified_fvk,
     sapling_dfvk_from_extfvk,
-    sapling_dfvk_from_unified_fvk,
     selftest as ufvk_decode_selftest,
 )
 from test_framework.util import (
@@ -64,6 +63,7 @@ from test_framework.zcashd_migration import (
     load_manifest,
     load_phase_manifests,
     run_migration,
+    shielded_account_keys,
     test_wallet_path,
 )
 
@@ -84,20 +84,13 @@ def load_db_view(wallet_db_path):
             Every value of `address` and `cached_transparent_receiver_address`
             from the `addresses` table - covers HD external/internal,
             ephemeral, and standalone (key_scope = -1) imported addresses.
-        sapling_dfvks : set[bytes]
-            128-byte ak||nk||ovk||dk blobs known to the wallet, drawn from
-            `ext_zallet_keystore_standalone_sapling_keys.dfvk` and from
-            decoded `accounts.ufvk` rows that carry a sapling receiver.
-        account_sapling_dfvks : set[bytes]
-            The subset of `sapling_dfvks` drawn from `accounts.ufvk`: the
-            sapling keys some account scans with.
+        sapling_accounts : dict[bytes, list[tuple[str, bool]]]
+            Sapling DFVKs from `accounts.ufvk` mapped to their owners.
+        keystore_dfvks : dict[bytes, bool]
+            Standalone Sapling DFVKs mapped to whether the encrypted key is nonempty.
         orchard_fvks : set[bytes]
             96-byte orchard FVKs drawn from `accounts.ufvk` rows that carry
             an orchard receiver.
-        sapling_keystore_count : int
-            Row count of `ext_zallet_keystore_standalone_sapling_keys`,
-            used as the cardinality proxy for `sapling_spending` imports
-            (per-phase FVK derivation from extsk needs Jubjub).
     """
     con = sqlite3.connect(wallet_db_path)
     try:
@@ -109,39 +102,20 @@ def load_db_view(wallet_db_path):
             if cached is not None:
                 transparent_addrs.add(cached)
 
-        sapling_dfvks = set()
-        account_sapling_dfvks = set()
-        orchard_fvks = set()
-        for (ufvk,) in con.execute("SELECT ufvk FROM accounts WHERE ufvk IS NOT NULL"):
-            try:
-                sap = sapling_dfvk_from_unified_fvk(ufvk)
-                if sap is not None:
-                    sapling_dfvks.add(sap)
-                    account_sapling_dfvks.add(sap)
-                orc = orchard_fvk_from_unified_fvk(ufvk)
-                if orc is not None:
-                    orchard_fvks.add(orc)
-            except ValueError as e:
-                # Don't fail the whole test on one undecodable UFVK -
-                # surface the issue as a printed warning instead.
-                print("WARN: could not decode accounts.ufvk row: %s" % e)
-
-        for (dfvk,) in con.execute(
-                "SELECT dfvk FROM ext_zallet_keystore_standalone_sapling_keys"):
-            sapling_dfvks.add(bytes(dfvk))
-
-        sapling_keystore_count = con.execute(
-            "SELECT COUNT(*) FROM ext_zallet_keystore_standalone_sapling_keys"
-        ).fetchone()[0]
+        sapling_accounts, orchard_fvks = shielded_account_keys(con)
+        keystore_dfvks = {
+            bytes(dfvk): bool(nonempty) for dfvk, nonempty in con.execute(
+                "SELECT dfvk, length(encrypted_sapling_extsk) > 0 "
+                "FROM ext_zallet_keystore_standalone_sapling_keys")
+        }
     finally:
         con.close()
 
     return {
         "transparent_addrs": transparent_addrs,
-        "sapling_dfvks": sapling_dfvks,
-        "account_sapling_dfvks": account_sapling_dfvks,
+        "sapling_accounts": sapling_accounts,
+        "keystore_dfvks": keystore_dfvks,
         "orchard_fvks": orchard_fvks,
-        "sapling_keystore_count": sapling_keystore_count,
     }
 
 
@@ -179,6 +153,21 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
         manifest = load_manifest(test_data)
         phase_manifests = load_phase_manifests(test_data)
 
+        # Early builder phases requested the default shielded address and
+        # classified it as Sprout. Don't let Sapling keys hide in the skips.
+        sprout_addresses = list(manifest['all_addresses']['sprout'])
+        sprout_addresses.extend(entry['address'] for entry in manifest['all_viewing_keys']['sprout'])
+        for pm in phase_manifests:
+            for section in ('addresses', 'viewing_keys'):
+                sprout_addresses.extend(entry['address'] for entry in pm[section]['sprout'])
+            imported = pm.get('imported_keys', {})
+            for kind in (ImportedKeyKind.SPROUT_SPENDING, ImportedKeyKind.SPROUT_VIEWING):
+                if kind in imported:
+                    sprout_addresses.append(imported[kind]['address'])
+        for addr in sprout_addresses:
+            assert_true(not addr.lower().startswith('zregtestsapling1'),
+                        "Sapling address misclassified as Sprout: " + addr)
+
         # Set up zallet datadir. `zallet_config` copies the defaults
         # directory (zallet.toml + encryption-identity.txt) into place.
         zallet = zallet_binary()
@@ -204,12 +193,12 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
         assert_true(os.path.exists(wallet_db),
             "wallet.db not created at %s" % wallet_db)
         view = load_db_view(wallet_db)
-        print("DB summary: %d transparent addresses, %d sapling FVKs, "
-              "%d orchard FVKs, %d standalone-sapling keystore rows" % (
+        print("DB summary: %d transparent addresses, %d sapling account FVKs, "
+              "%d orchard FVKs, %d standalone-sapling keystore FVKs" % (
                   len(view["transparent_addrs"]),
-                  len(view["sapling_dfvks"]),
+                  len(view["sapling_accounts"]),
                   len(view["orchard_fvks"]),
-                  view["sapling_keystore_count"]))
+                  len(view["keystore_dfvks"])))
 
         reporter = CheckReporter()
 
@@ -222,33 +211,43 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
                   addr in view["transparent_addrs"],
                   "present" if addr in view["transparent_addrs"] else "MISSING")
 
-        # === HD sapling addresses (FVK-based) ===
-        # The manifest's `all_viewing_keys.sapling` is the canonical source
-        # for HD sapling assertions: each entry has the bare address and the
-        # `zxviewregtestsapling...` extended FVK. The 4 bare addresses in
-        # `all_addresses.sapling` not represented here are diversified
-        # addresses that share an FVK with one of these - verifying their
-        # bare-address derivability needs Jubjub group-hash, which pure
-        # Python doesn't have. Asserting per-FVK matches the practical
-        # security boundary: if the FVK is in the wallet, the address is
-        # spendable/viewable.
-        print("Verifying HD sapling FVKs...")
-        for entry in manifest['all_viewing_keys']['sapling']:
-            short = "%s..." % entry['address'][:32]
+        # Each standalone Sapling address in this fixture is the default
+        # address of a distinct key, including the imported keys.
+        seen_sapling_dfvks = set()
+
+        def check_sapling_key(label, viewing_key, *, spending):
             try:
-                dfvk = sapling_dfvk_from_extfvk(entry['viewing_key'])
+                dfvk = sapling_dfvk_from_extfvk(viewing_key)
             except ValueError as e:
-                reporter.check("HD sapling dfvk (%s)" % short, False,
-                      "could not decode viewing_key: %s" % e)
-                continue
-            present = dfvk in view["sapling_dfvks"]
-            reporter.check("HD sapling dfvk (%s)" % short,
-                  present, "present" if present else "MISSING")
+                reporter.check(label, False, "could not decode viewing key: %s" % e)
+                return
+            assert_true(dfvk not in seen_sapling_dfvks, "Duplicate fixture DFVK for %s" % label)
+            seen_sapling_dfvks.add(dfvk)
+            owners = view["sapling_accounts"].get(dfvk, [])
+            spend_flags = [has_key for _, has_key in owners]
+            # Even an empty keystore row is unexpected for a viewing-only key.
+            nonempty = view["keystore_dfvks"].get(dfvk)
+            keystore_ok = nonempty is True if spending else nonempty is None
+            reporter.check(label, spend_flags == [spending] and keystore_ok,
+                  "accounts=%d, spend flags=%s, nonempty encrypted key=%s" % (
+                      len(owners), spend_flags, nonempty))
+
+        # === HD sapling addresses (FVK-based) ===
+        # This fixture's z_getnewaddress keys migrate as standalone spending
+        # keys, each with its own scanning account.
+        print("Verifying HD sapling FVKs...")
+        hd_addresses = manifest['all_addresses']['sapling']
+        hd_keys = manifest['all_viewing_keys']['sapling']
+        assert_true(len(set(hd_addresses)) == len(hd_addresses) and
+                    sorted(entry['address'] for entry in hd_keys) == sorted(hd_addresses),
+                    "Expected exactly one viewing key per HD Sapling address in the fixture")
+        for entry in hd_keys:
+            short = "%s..." % entry['address'][:32]
+            check_sapling_key("HD sapling dfvk (%s)" % short, entry['viewing_key'], spending=True)
 
         # === HD orchard / UA addresses ===
         # Each manifest UA wraps an orchard receiver. We match by orchard
-        # FVK bytes extracted from the manifest's `viewing_key` (a unified
-        # FVK with only the orchard receiver) against orchard FVKs
+        # FVK bytes extracted from the manifest's `viewing_key` against FVKs
         # extracted from each `accounts.ufvk` row in the DB.
         print("Verifying HD orchard FVKs...")
         for entry in manifest['all_viewing_keys']['orchard']:
@@ -270,17 +269,7 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
         # === Imported keys from each phase ===
         # All four transparent flavours land in the same `addresses` table
         # - strict per-address membership, regardless of `key_scope`.
-        # Sapling viewing keys are matched per-FVK. Sapling spending keys
-        # don't have a pure-Python FVK extraction path (extsk -> FVK needs
-        # Jubjub), so we use the keystore row count as a cardinality proxy
-        # and emit per-phase results based on the aggregate.
-        # TODO: per-phase match once Jubjub bindings are available.
         print("Verifying imported keys per phase...")
-        sapling_spending_expected = sum(
-            1 for pm in phase_manifests
-            if ImportedKeyKind.SAPLING_SPENDING in pm.get('imported_keys', {}))
-        sapling_keystore_ok = (
-            view["sapling_keystore_count"] >= sapling_spending_expected)
 
         for pm in phase_manifests:
             phase = pm['phase']
@@ -303,29 +292,16 @@ class ZcashdKeyImportDbTest(BitcoinTestFramework):
                 reporter.check("phase %d %s in addresses: %s" % (phase, kind, addr),
                       present, "present" if present else "MISSING")
 
-            if ImportedKeyKind.SAPLING_SPENDING in imported:
-                addr = imported[ImportedKeyKind.SAPLING_SPENDING]['address']
-                detail = ("keystore has %d row(s); expected >= %d" % (
-                    view["sapling_keystore_count"], sapling_spending_expected))
-                reporter.check("phase %d sapling spending (cardinality proxy): %s" % (phase, addr),
-                      sapling_keystore_ok, detail)
-
-            # Standalone sapling viewing keys (zcashd `z_importviewingkey`)
-            # are migrated as view-only accounts, so each must appear in
-            # `accounts.ufvk`. The keystore is not consulted: it holds
-            # spending keys only.
-            if ImportedKeyKind.SAPLING_VIEWING in imported:
-                entry = imported[ImportedKeyKind.SAPLING_VIEWING]
-                addr = entry['address']
-                try:
-                    dfvk = sapling_dfvk_from_extfvk(entry['key'])
-                except ValueError as e:
-                    reporter.check("phase %d sapling viewing dfvk: %s" % (phase, addr),
-                          False, "could not decode viewing key: %s" % e)
+            # Both kinds must have one scanning account. Only spending
+            # imports should have a key in the standalone keystore.
+            for kind in (ImportedKeyKind.SAPLING_SPENDING, ImportedKeyKind.SAPLING_VIEWING):
+                if kind not in imported:
                     continue
-                present = dfvk in view["account_sapling_dfvks"]
-                reporter.check("phase %d sapling viewing dfvk: %s" % (phase, addr),
-                      present, "present" if present else "MISSING")
+                entry = imported[kind]
+                spending = kind == ImportedKeyKind.SAPLING_SPENDING
+                label = "phase %d %s dfvk: %s" % (phase, kind.value, entry['address'])
+                viewing_key = entry['viewing_key'] if spending else entry['key']
+                check_sapling_key(label, viewing_key, spending=spending)
 
             # Sprout keys: explicitly recorded as skipped so the gap is
             # visible in the report. Zallet has no storage for them.

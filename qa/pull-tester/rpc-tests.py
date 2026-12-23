@@ -283,6 +283,7 @@ NEW_SCRIPTS= [
     'wallet_ironwood_conservation.py',
     'wallet_ironwood_negatives.py',
     'wallet_nu8_activation.py',
+    'zcashd_key_import_scan.py',
     # vv Tests less than 2m vv
     'wallet_ironwood.py',
     'wallet_changeaddresses.py',

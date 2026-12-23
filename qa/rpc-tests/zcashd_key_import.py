@@ -163,7 +163,7 @@ class ZcashdKeyImportTest(BitcoinTestFramework):
                     continue
                 if kind == ImportedKeyKind.SAPLING_VIEWING:
                     reporter.skip(label,
-                         "SKIPPED - sapling viewing keys are dropped by migration (accepted)")
+                         "SKIPPED - Sapling viewing key imports are checked in zcashd_key_import_db.py")
                     continue
                 reporter.check("listaddresses phase %d %s: %s" % (
                           phase, kind.replace('_', ' '), addr),

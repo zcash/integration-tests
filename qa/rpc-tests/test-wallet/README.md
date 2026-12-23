@@ -1,7 +1,8 @@
 # Zcashd regtest test wallet fixture
 
-Test fixture for `qa/rpc-tests/zcashd_key_import.py` and
-`qa/rpc-tests/zcashd_key_import_db.py`.
+Test fixture for `qa/rpc-tests/zcashd_key_import.py`,
+`qa/rpc-tests/zcashd_key_import_db.py`, and
+`qa/rpc-tests/zcashd_key_import_scan.py`.
 
 ## Source
 
@@ -37,12 +38,55 @@ without it the fixture is not reproducible.
    directory, overwriting the existing files. **Record the builder
    commit hash from step 1 in the Source section above** - without it
    the fixture is not reproducible.
-3. Run both tests to confirm the fixture decodes cleanly:
-   `python3 qa/rpc-tests/zcashd_key_import.py` and
-   `python3 qa/rpc-tests/zcashd_key_import_db.py`.
+3. Check the wallet-owned Sprout entries in phases 00 and 01. The builder
+   called `z_getnewaddress()` without a type and assumed Sprout. The
+   [zcashd version used for those phases](https://github.com/zcash/zcash/blob/v2.1.0-1/src/wallet/rpcwallet.cpp#L3155)
+   defaulted to Sapling. For addresses starting with `zregtestsapling1`,
+   move the HD entries from `addresses.sprout` to `addresses.sapling`,
+   change their `type` to `sapling` and update the sorted lists in
+   `full_manifest.json` under `all_addresses`. Rename the corresponding
+   `imported_keys.sprout_spending` entry to `sapling_spending`. Keep the
+   builder's original `label` strings, phase names and external addresses.
+4. With the builder's final regtest wallet loaded and unlocked in zcashd
+   (v6.20.0 for this fixture), call
+   [`z_exportviewingkey <address>`](https://github.com/zcash/zcash/blob/v6.20.0/src/wallet/rpcdump.cpp#L976-L1015)
+   for the following Sapling addresses.
+
+   - For each HD address in `addresses.sapling` missing a viewing key
+     (phases 00 through 03), add an `address` and `viewing_key` pair to
+     `viewing_keys.sapling`. Keep `all_viewing_keys.sapling` in
+     `full_manifest.json` in phase order with one pair per HD address.
+   - For `imported_keys.sapling_spending.address` in phases 00 through 09,
+     save the returned string as `viewing_key` in the same
+     `sapling_spending` object.
+
+5. Run all three migration tests from the repository root.
+
+   ```sh
+   python3 qa/rpc-tests/zcashd_key_import.py
+   python3 qa/rpc-tests/zcashd_key_import_db.py
+   python3 qa/rpc-tests/zcashd_key_import_scan.py
+   ```
+
+### Provenance of the additional Sapling viewing keys
+
+This fixture has 20 standalone HD Sapling spending keys, 10 imported
+Sapling spending keys and 6 imported Sapling viewing-only keys.
+
+For the eight HD addresses in phases 00 through 03, we read the original
+`wallet.dat` with `db_dump -s main`. Each decoded address selected a
+`sapzaddr` record whose incoming viewing key identified the corresponding
+`sapzkey` spending key. We used the imported spending keys in the phase
+manifests and verified the two reclassified imports against `wallet.dat`.
+
+We derived these 18 extended full viewing keys independently of Zallet using
+[the ZIP 32 reference](https://github.com/zcash/zcash-test-vectors/blob/6a879331667069e13b206aef42d8713fc9011ecf/zcash_test_vectors/sapling/zip32.py).
+We encoded each as regtest Bech32 (`zxviewregtestsapling`) and verified that
+its default address, including the diversifier, matched the builder's address.
+Step 4 describes an alternative for future regenerations.
 
 ## Sprout caveat
 
 Sprout keys are present in the fixture but intentionally not asserted
-by either test (zallet does not support sprout). The DB-inspection
+by these tests (zallet does not support sprout). The DB-inspection
 test records them as `SKIP` lines so the gap is visible in the report.
