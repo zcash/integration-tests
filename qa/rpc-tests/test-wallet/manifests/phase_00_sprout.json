@@ -20,17 +20,17 @@
         "type": "p2pkh"
       }
     ],
-    "sprout": [
+    "sprout": [],
+    "sapling": [
       {
         "address": "zregtestsapling1zwvpmvaj0y7m2uymqyrdzg888jyvuugq383cln9a2ya8u7wpmvkhllsrw92gz7mpamnzxtykg89",
-        "type": "sprout"
+        "type": "sapling"
       },
       {
         "address": "zregtestsapling1664803hru5skzkzyjgueagdfutpj5027rd6s6c3ymz0q5pmvgx4ck0zlf2t46usav7zmqmulnt0",
-        "type": "sprout"
+        "type": "sapling"
       }
     ],
-    "sapling": [],
     "orchard": [],
     "unified": []
   },
@@ -53,7 +53,16 @@
   },
   "viewing_keys": {
     "sprout": [],
-    "sapling": [],
+    "sapling": [
+      {
+        "address": "zregtestsapling1zwvpmvaj0y7m2uymqyrdzg888jyvuugq383cln9a2ya8u7wpmvkhllsrw92gz7mpamnzxtykg89",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqqqqpq82k5t4q5wu3xs45pnhrallvxu2fvduydxkq4e88mt9d5xvsxtskkp0x3vcr90zyrxznuz9y42sssm3h53zn2ljncunfefnwx2pjguu03hu05ev36q5567apwgsvrpgsz7d06d6nh0a5p2uz7d38hy7msf24a4a7wln2c74uak8h7xwev2sq9xancjxm0h8dhw2vc4ufnkqrszk6uual5wf8d6llkn2e9ut3ds6w93mskxgfp8h8s8dfccwg06nqdq5fh72x"
+      },
+      {
+        "address": "zregtestsapling1664803hru5skzkzyjgueagdfutpj5027rd6s6c3ymz0q5pmvgx4ck0zlf2t46usav7zmqmulnt0",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqyqqpqr3tcmrvzp3ghzc2qe4fsgyn409yuzcvqjw0tlgxf3uq7ksw3s8q8we2g84aax6jzevqlpt6mypwwm3a4g0ujsg0cj3fas4f6ppu0a49fck83y2ergqdxel4fj6l0e26j9zvmztyxapnhmwprghttsm8un36ttv0h8mzxf9xpznecnke4zqngdnx4whka9pwlp20rpye2s929xapmhea48j5drnc68schm5tyvn2fgv5sp0d4mv4zgjl938xnuaxvc6v8r4a"
+      }
+    ],
     "orchard": []
   },
   "transactions": [
@@ -112,7 +121,8 @@
       "address": "tmYkyJFRQxWi6qYWdwdzR5dttLvLN8Ebaxn",
       "label": "imported_watchonly_phase0"
     },
-    "sprout_spending": {
+    "sapling_spending": {
+      "viewing_key": "zxviewregtestsapling1qdsnza9lqyqqpq83fewxer6yss9eeq2gxxnzf3tdl4r768wdwvy53ayf9nkg8xrnx6v0s3u0gvvw4mw6a6pvznlpj2fw2gz6fdyzg29l5twyrxasru089jykfqwv75gcxvyw6z62zdzduxx7puuaaghjclpc77gm5hg7s2se64c8cq9he7jr2yfjeyaj2pdgerrfnfvacn63w7qjym0f6l8f5czuuve2znpe0muvs78lrplg4432jrwr22fxupaz04mrqynx3pejcug73arw5",
       "address": "zregtestsapling1j5cyxq20vkhz3gvf7vh32nq42gcq98ljnx2f0xv020rd8v2svpzs806yfx789xxc9aftqt0tdjc",
       "key": "secret-extended-key-regtest1qdsnza9lqyqqpq83fewxer6yss9eeq2gxxnzf3tdl4r768wdwvy53ayf9nkg8xrnxmg8u7rncmaplefvmeq3j8s35hznl2kxawny0x30txmk3njs0e3saew8qs096sj33laffna4hqxkf5gl4l6w92mhwwhwwvn947z284q264c8cq9he7jr2yfjeyaj2pdgerrfnfvacn63w7qjym0f6l8f5czuuve2znpe0muvs78lrplg4432jrwr22fxupaz04mrqynx3pejcug5m6cwz",
       "label": "imported_sprout_sk_phase0"

@@ -12,10 +12,13 @@ per-check pass/fail/skip reporter.
 
 import json
 import os
+import sqlite3
 import subprocess
 
 from enum import Enum
+from uuid import UUID
 
+from test_framework.ufvk_decode import TYPECODE_ORCHARD, TYPECODE_SAPLING, split_unified_receivers
 from test_framework.util import assert_equal
 
 
@@ -74,6 +77,27 @@ def load_phase_manifests(output_path):
             with open(os.path.join(manifests_dir, filename), 'r', encoding='utf-8') as f:
                 phase_manifests.append(json.load(f))
     return phase_manifests
+
+
+def shielded_account_keys(
+    conn: sqlite3.Connection,
+) -> tuple[dict[bytes, list[tuple[str, bool]]], set[bytes]]:
+    """Decode each account UFVK once, retaining duplicate Sapling owners for checks."""
+    sapling = {}
+    orchard = set()
+    for uuid, ufvk, has_spend_key in conn.execute(
+            "SELECT uuid, ufvk, has_spend_key FROM accounts WHERE ufvk IS NOT NULL"):
+        try:
+            receivers = split_unified_receivers(ufvk)
+        except ValueError as e:
+            print("WARN: could not decode accounts.ufvk row: %s" % e)
+            continue
+        if TYPECODE_SAPLING in receivers:
+            dfvk = receivers[TYPECODE_SAPLING]
+            sapling.setdefault(dfvk, []).append((str(UUID(bytes=uuid)), bool(has_spend_key)))
+        if TYPECODE_ORCHARD in receivers:
+            orchard.add(receivers[TYPECODE_ORCHARD])
+    return sapling, orchard
 
 
 def run_migration(zallet_binary, datadir, wallet_dat_path):

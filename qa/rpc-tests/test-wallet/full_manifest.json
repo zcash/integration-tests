@@ -159,10 +159,6 @@
       "tmZ2FCG7zVUMkkouqA3ppHFzSjs2ef3cWnp"
     ],
     "sprout": [
-      "zregtestsapling15edw9q8egucypyy6shg57xfxq8j5xjatmp70z69xlndteq9nlyktcsxp5qdxrddmlevmsujx4rm",
-      "zregtestsapling1664803hru5skzkzyjgueagdfutpj5027rd6s6c3ymz0q5pmvgx4ck0zlf2t46usav7zmqmulnt0",
-      "zregtestsapling18an7gx9mvypcelwhm720yzg98etcgh60v8c9g6245r52a0ngsexmnnmdwg9ylwtk4z4lxte20u4",
-      "zregtestsapling1zwvpmvaj0y7m2uymqyrdzg888jyvuugq383cln9a2ya8u7wpmvkhllsrw92gz7mpamnzxtykg89",
       "ztP5UUABvNkNBd36XPCKnddmeZUv4qa5SKCcp39ZC3wJctnrGVLoKGK9CCpMJQs4otFhhCnZwGHpLBE8TvjHfyt5R3oxodT",
       "ztSUBaQDDwjkSKjAyhYk25jZRF92M66kKhLGWSJS6SqNqhfe5ZQ2tTPcr5TpNyp5KrmNaUjR75WAgHZNFupaia4QovJWAcz",
       "ztTniBXmjxSEWoXj1NkNPPJDJxKGfyyiH8xejofZtCVFTUgwSWjcTNmnxCGFzboioYvzSbTZsixKKJ2Cc5L928d5J2eHvZV",
@@ -171,7 +167,10 @@
       "ztqtVJ5KXKHdvM5cojSDqNmwCsLwCMBgEBmq4sfHQUUCASnfPqUVPaUNBZvs2uqhV6eDE2aVKATV6Y6QnpZSeuQWVGgVPnn"
     ],
     "sapling": [
+      "zregtestsapling15edw9q8egucypyy6shg57xfxq8j5xjatmp70z69xlndteq9nlyktcsxp5qdxrddmlevmsujx4rm",
+      "zregtestsapling1664803hru5skzkzyjgueagdfutpj5027rd6s6c3ymz0q5pmvgx4ck0zlf2t46usav7zmqmulnt0",
       "zregtestsapling17aepmywy8q94cqkxxwxkxc4cec2x45tu4ljex0ut4xks7gsaf8cnws7ny8zcw47g79qaww56kqw",
+      "zregtestsapling18an7gx9mvypcelwhm720yzg98etcgh60v8c9g6245r52a0ngsexmnnmdwg9ylwtk4z4lxte20u4",
       "zregtestsapling1ckfsg37607wqvgjsjh79qgaw72zy4taand2zx0h3wm9r0mpcufmt0g3ft700xc3ggkh25jag40g",
       "zregtestsapling1d5hr8mkp8rz0sxz33vwz8hqp5r06chje333mjsxsufusk56pzjtsl46h205w94e863epkxpqum3",
       "zregtestsapling1de2c22zyut0je3nnmt92ehclykh6lsu7cwhk4yekx06nwanshw4et4dujgu3mrqprwfp2nkwpwm",
@@ -186,7 +185,8 @@
       "zregtestsapling1st2fww6qkk5wqfkjld5cqhe02405ee28np8zzzuq3ucv7xqz8uj0g3v9sgy5wspu0vfrqvv7uhl",
       "zregtestsapling1u9dyz6u25wwlmtmh470f2wyaawpmxg7xm4weghyvjayhr3gg3j25gane9t7z89kuenyhqp2fx9j",
       "zregtestsapling1xxl33x5gstqwxxe573ay3ehdrlw4rdnzhfcgj0s6v36tsrm2ghzfq4rsjk88xnhpuhmdgzy8y3e",
-      "zregtestsapling1z5m48cygzjp0e9a3lxjfjgjk0qe48x4u38tu8hy4q35zxmw5kvds5p9eeplvfr0rpsyevymau2a"
+      "zregtestsapling1z5m48cygzjp0e9a3lxjfjgjk0qe48x4u38tu8hy4q35zxmw5kvds5p9eeplvfr0rpsyevymau2a",
+      "zregtestsapling1zwvpmvaj0y7m2uymqyrdzg888jyvuugq383cln9a2ya8u7wpmvkhllsrw92gz7mpamnzxtykg89"
     ],
     "orchard": [
       "uregtest10l3s7t08y44grzpr462x6kmvt3g4nsd8gmy69ags72c9hdr28t62k3fg9e5x8ayfu5cg2rvwk4ytm06fqvs092zeytx9f5kcer38lztz50janztazqxq0vn5jxll8tjqshsvexqdxpw2548x9j6y0cm2vw9dud30khupf57gj7tk6eyrxxf7ycvaddv9gyrjal0s8dpnafl7qghqat7",
@@ -227,6 +227,38 @@
       }
     ],
     "sapling": [
+      {
+        "address": "zregtestsapling1zwvpmvaj0y7m2uymqyrdzg888jyvuugq383cln9a2ya8u7wpmvkhllsrw92gz7mpamnzxtykg89",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqqqqpq82k5t4q5wu3xs45pnhrallvxu2fvduydxkq4e88mt9d5xvsxtskkp0x3vcr90zyrxznuz9y42sssm3h53zn2ljncunfefnwx2pjguu03hu05ev36q5567apwgsvrpgsz7d06d6nh0a5p2uz7d38hy7msf24a4a7wln2c74uak8h7xwev2sq9xancjxm0h8dhw2vc4ufnkqrszk6uual5wf8d6llkn2e9ut3ds6w93mskxgfp8h8s8dfccwg06nqdq5fh72x"
+      },
+      {
+        "address": "zregtestsapling1664803hru5skzkzyjgueagdfutpj5027rd6s6c3ymz0q5pmvgx4ck0zlf2t46usav7zmqmulnt0",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqyqqpqr3tcmrvzp3ghzc2qe4fsgyn409yuzcvqjw0tlgxf3uq7ksw3s8q8we2g84aax6jzevqlpt6mypwwm3a4g0ujsg0cj3fas4f6ppu0a49fck83y2ergqdxel4fj6l0e26j9zvmztyxapnhmwprghttsm8un36ttv0h8mzxf9xpznecnke4zqngdnx4whka9pwlp20rpye2s929xapmhea48j5drnc68schm5tyvn2fgv5sp0d4mv4zgjl938xnuaxvc6v8r4a"
+      },
+      {
+        "address": "zregtestsapling18an7gx9mvypcelwhm720yzg98etcgh60v8c9g6245r52a0ngsexmnnmdwg9ylwtk4z4lxte20u4",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqgqqpqrr0s38ursckks4z8fm7mfaa5fw2nvry097dqftn0r8aduvhpu8vm3hvxr9lwkdxhfr9pv0eszp742gtp90xq3tkuax2xg3due8x3qz7vvc2c7v4eva9fd8ruvp9keajap6lhycay7cscu0s6lkpqgva9wesnxpau6n2zhmanv0uwevdqcqef262jufjpf920tckrnyg7f6tjg62uskfklt84j74pavcq84f0mnkzq05jqpzmwp0nvpgeztc7w2dcs0lkdef"
+      },
+      {
+        "address": "zregtestsapling15edw9q8egucypyy6shg57xfxq8j5xjatmp70z69xlndteq9nlyktcsxp5qdxrddmlevmsujx4rm",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqvqqpqqrw0x6hyc000fkdec2g40uwucx76fcm04nu7vkdvuc9wlnsry27xmu2qw2ansgq3ehzwax72qnfyqre5grcdz3dlwxqy7t49cdfj7vq8feu7qyr00lh785dwk38rwtxun2zx8vl8e3nq7jg72xtmy5809n76vjt4lnq8umsxnpvyuj8c8fk7tg3ng5ssy7xzpnuuv0y2wwhw99t4cs8mu4g48zf32nq2dnex2z0lwkaselv4t86rpexnalkgnrkyst6n55u"
+      },
+      {
+        "address": "zregtestsapling1xxl33x5gstqwxxe573ay3ehdrlw4rdnzhfcgj0s6v36tsrm2ghzfq4rsjk88xnhpuhmdgzy8y3e",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqsqqpqzslk2qhsagsq5v53d4d3nw7qu8ngrp3qfkuqh754kyhmj8yesk6kz8c79k2qymla09qerk0hljhgdchku7gjgagvtwu4g8gtx677w3gs7ejsxxn54fjv56wznqy9qu7vsatk9tvevyg3f3w9jh8qgknhj2khrv92mk05rmkgjl39uvcfvf5mgkxvelh3hfstmulg242yq4y7k7m03yvnpref507636507pv2u6xl6sfk3a4szxa4p4gfrknqzqkqgj6jlp6"
+      },
+      {
+        "address": "zregtestsapling1la967fuhtqlew9k639vvt0g5yfx4fe3f5yzjvh956n4ktgm7ryvjnt3w70ftuhraxa7qxfvjclg",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgq5qqpqqn8ylzmd60ft6l65wv6pmk5s2lvpdewxcv2l4hyg8s3g2rl78as9ywh8lmark3jfjtfg8f9hyfehnw4gaa33v89va9fr27mwc4ffvs9fr6nzungd684hkjdueqad7ajwr7t980yq6dxqaezsvzjxa24wf6f76xp7rzgja8nkshxdlf9xk7n63q2z7aur0tf6sgva29detzc5spfu4wdrddqxclapreyqmujr5j27t4gs8w26n2w2mpk9s4jt905hs4sfttd"
+      },
+      {
+        "address": "zregtestsapling1rjtxqucq85zvucv6jgjr4nfsq58mvlzdfl82s4lm5wr9ad3a8a4s8j7mfefv3c29aedk2geknfg",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgqcqqpqrsycty4x8x0um27mew94rxuvy38geh09gwednp8uatynm84wf680pf64m0rvu097wuw8u27yvl09snc7sqd9gq3s94pm4c4ay3da99sgmgj7h60y0uunjx7c72f73cxtw5zjhs0sm8xpq7dqh9u4ly00vz5ylgc3fth9rc4qmyg9jezq50786nzuq5pdyqsmp2pqqhpw7hyu52sedm68u2z5q5gramx782e3fu873yjn7k78ykdv8zu7ssdxv9gxqahflrn"
+      },
+      {
+        "address": "zregtestsapling1gmd0lzejdwmulzlk6qrhczxc5w488nfzds5800kztjsf43n9h57c67d74rr95cvffg4kcgj2lk5",
+        "viewing_key": "zxviewregtestsapling1qv8mp7xgquqqpq9a647yeqqdwnnx25v76ma5s2gmtrlpx8gzqtl9xw08at86g7lg66gppzwahn59kt3p2pjqwnrrae0fk3mdneke5jd27un7jd3lfm4udgdeuhg3nvfhm0klfu5zyg7vd5lmc9yk3m8t8utntttfq39qe337xv9f9llu6ka8e5w8rmrqyrd47geq9r0z360hc7j2fnched7kzp4qk9ae7u6drnn450ujfl765me0q7yrreg6v5l6g3e976u0yltuu5sgpgvhd"
+      },
       {
         "address": "zregtestsapling1de2c22zyut0je3nnmt92ehclykh6lsu7cwhk4yekx06nwanshw4et4dujgu3mrqprwfp2nkwpwm",
         "viewing_key": "zxviewregtestsapling1qv8mp7xgpqqqpq93lgz93td8ruf9wlshqvvhvhmuk25tu7qpzc3u85kml7t6se722c9mpurn6jxjl3frgpqp9hs0wmcp5z0s022x49lx45tz7g652gqz3hnx8xftvmx5le47xcsg67k5senree9v90wjd05plssmh3kaws9pw8jwr7eea6j3zdwjszms9ffef6d2vlcr7u9xj6ttg7vemnyst9tu3nlnp8p08nlhghppv0ml4nsf87xgavyu74hz45656gxw3khqlqgaxldea"

@@ -270,6 +270,7 @@
       "label": "imported_pubkey_phase9"
     },
     "sapling_spending": {
+      "viewing_key": "zxviewregtestsapling1qnlm7mn8qyqqpqp2zkqv0gyrxgwrtf65zqwktf2nfhrkc4564qcglcrau8u3mpeav77au6ksjsmpppnf00r39447rls6t5lypn7zpws63fwr49rjzr9pqkyxjq2nnrl89rpuekrd26uq4fwwhs2kkhy47cyeqaax30ger4rqnprgsk0uf0envwsrumvjc9h9wkpaya3at5vdk9qe5vh8dhf7ydutvh038ps84z6s0u25xqfvqdu8yzs0m9x7twrglzkp4jchssha7eqkj5ccq",
       "address": "zregtestsapling1yyc97g9ncrkdfskekd5fec7umucwncy58tadn3qm7w549ctmfteh33dqcye48ruhk6u2qjqzkfw",
       "key": "secret-extended-key-regtest1qnlm7mn8qyqqpqp2zkqv0gyrxgwrtf65zqwktf2nfhrkc4564qcglcrau8u3mpeavu4ygqptj688spnxa08jqnnm50z74mwu6k239kyy8ng53jdp7jus83l2rdpck52a3hcun4gycv53whyxndkm3vycngqllygqpkcxczg2nprgsk0uf0envwsrumvjc9h9wkpaya3at5vdk9qe5vh8dhf7ydutvh038ps84z6s0u25xqfvqdu8yzs0m9x7twrglzkp4jchssha7eqdt0dsg",
       "label": "imported_sapling_sk_phase9"
