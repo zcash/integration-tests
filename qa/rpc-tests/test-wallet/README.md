@@ -60,7 +60,11 @@ without it the fixture is not reproducible.
      save the returned string as `viewing_key` in the same
      `sapling_spending` object.
 
-5. Run all three migration tests from the repository root.
+5. For each unified address in `viewing_keys.orchard` (phases 06 through 09),
+   derive the internal Sapling key of its `viewing_key` as described below.
+   Save it as `internal_sapling_dfvk` in the same entry, and in the matching
+   `all_viewing_keys.orchard` entry of `full_manifest.json`.
+6. Run all three migration tests from the repository root.
 
    ```sh
    python3 qa/rpc-tests/zcashd_key_import.py
@@ -84,6 +88,14 @@ We derived these 18 extended full viewing keys independently of Zallet using
 We encoded each as regtest Bech32 (`zxviewregtestsapling`) and verified that
 its default address, including the diversifier, matched the builder's address.
 Step 4 describes an alternative for future regenerations.
+
+### Provenance of the internal Sapling keys
+
+zcashd stores an external and an internal (change) Sapling spending key for
+each of the 8 unified accounts. `internal_sapling_dfvk` is the hex encoding of
+the internal key's `ak || nk || ovk || dk`. We derived it from the Sapling item
+of the builder's `viewing_key`, independently of Zallet, using
+`ExtendedFullViewingKey.internal()` from the same ZIP 32 reference.
 
 ## Sprout caveat
 
