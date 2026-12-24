@@ -265,6 +265,10 @@ BASE_SCRIPTS= [
 # in CI. This will eventually be merged into BASE_SCRIPTS once everything is working.
 NEW_SCRIPTS= [
     # Longest test should go first, to favor running tests in parallel
+    # vv Tests less than 15m vv
+    # Mines past the ZIP 212 grace period (32,256 blocks), which the wallet
+    # then scans.
+    'wallet_sapling_pczt_spend.py',
     # vv Tests less than 10m vv
     # These Ironwood tests span the NU6.3 activation boundary or chain many
     # cross-pool sends, so they mine several coinbase-maturity windows.
