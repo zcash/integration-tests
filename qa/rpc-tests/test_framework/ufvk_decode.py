@@ -256,6 +256,102 @@ def orchard_fvk_from_unified_fvk(encoded):
     return receivers.get(TYPECODE_ORCHARD)
 
 
+# ---------------------------------------------------------------------------
+# Unified FVK re-encoding (the inverse of the decode path above)
+# ---------------------------------------------------------------------------
+#
+# Used to build a reduced unified FVK — e.g. an Orchard-only one — from an
+# account's full unified FVK, which the JSON-RPC cannot export directly
+# (`z_exportviewingkey` always returns the whole account key). Keeping only one
+# receiver lets a test track a single pool of an account as its own view-only
+# account.
+
+
+def _encode_compactsize(n):
+    """Encode `n` as a Bitcoin-style compactsize varint (the inverse of
+    `_read_compactsize`)."""
+    if n < 0xfd:
+        return bytes([n])
+    if n <= 0xffff:
+        return b'\xfd' + n.to_bytes(2, 'little')
+    if n <= 0xffffffff:
+        return b'\xfe' + n.to_bytes(4, 'little')
+    return b'\xff' + n.to_bytes(8, 'little')
+
+
+def _F4Jumble(message):
+    """Forward F4Jumble: the inverse of `_F4Jumble_inverse`, applying the four
+    mixings in forward order (G_0, H_0, G_1, H_1) to turn a cleartext payload
+    (receivers || 16-byte HRP padding) into the wire bytes of a unified
+    container."""
+    total_len = len(message)
+    if total_len < 48 or total_len > 4194368:
+        raise ValueError("F4Jumble: invalid message length")
+    l_L = (total_len + 1) // 2 if total_len <= 128 else 64
+    l_R = total_len - l_L
+
+    def H(i, u):
+        return hashlib.blake2b(
+            u, digest_size=l_L,
+            person=b'UA_F4Jumble_H' + bytes([i]) + b'\x00\x00').digest()
+
+    def G(i, u):
+        out = b''
+        j = 0
+        while len(out) < l_R:
+            out += hashlib.blake2b(
+                u, digest_size=64,
+                person=b'UA_F4Jumble_G' + bytes([i]) + j.to_bytes(2, 'little')).digest()
+            j += 1
+        return out[:l_R]
+
+    def xor(p, q):
+        return bytes(x ^ y for x, y in zip(p, q))
+
+    L = message[:l_L]
+    R = message[l_L:]
+    R = xor(R, G(0, L))   # R ^= G_0(L)
+    L = xor(L, H(0, R))   # L ^= H_0(R)
+    R = xor(R, G(1, L))   # R ^= G_1(L)
+    L = xor(L, H(1, R))   # L ^= H_1(R)
+    return L + R
+
+
+def _bech32m_encode(hrp, data_bytes):
+    """Encode `data_bytes` as a bech32m string under `hrp` (the inverse of the
+    bech32m branch of `bech32_decode`)."""
+    data5 = convertbits(list(data_bytes), 8, 5, pad=True)
+    values = bech32_hrp_expand(hrp) + data5
+    polymod = bech32_polymod(values + [0, 0, 0, 0, 0, 0]) ^ _BECH32M_CONST
+    checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+    return hrp + '1' + ''.join(CHARSET[d] for d in data5 + checksum)
+
+
+def encode_unified_fvk(hrp, receivers):
+    """Encode `{typecode: data_bytes}` as a unified FVK container under `hrp`
+    (the inverse of `split_unified_receivers`). Receivers are emitted in
+    typecode order, as ZIP-316 requires."""
+    body = b''
+    for tc in sorted(receivers):
+        data = receivers[tc]
+        body += _encode_compactsize(tc) + _encode_compactsize(len(data)) + data
+    pad = hrp.encode() + b'\x00' * (_F4JUMBLE_PAD_LEN - len(hrp))
+    return _bech32m_encode(hrp, _F4Jumble(body + pad))
+
+
+def orchard_only_ufvk(encoded):
+    """Given a unified FVK carrying an Orchard receiver, return a unified FVK
+    with only that Orchard receiver, encoded under the same HRP.
+
+    Raises ValueError if `encoded` has no Orchard receiver.
+    """
+    hrp, _raw, _enc = bech32_decode(encoded)
+    receivers = split_unified_receivers(encoded)
+    if TYPECODE_ORCHARD not in receivers:
+        raise ValueError("unified FVK has no Orchard receiver")
+    return encode_unified_fvk(hrp, {TYPECODE_ORCHARD: receivers[TYPECODE_ORCHARD]})
+
+
 def selftest():
     # Run with `python3 ufvk_decode.py`, or call from a test that already
     # depends on this module (e.g. `zcashd_key_import_db.py`) so it also
@@ -296,6 +392,13 @@ def selftest():
     assert TYPECODE_ORCHARD in receivers and len(receivers[TYPECODE_ORCHARD]) == 96
     assert sapling_dfvk_from_unified_fvk(ufvk) == receivers[TYPECODE_SAPLING]
     assert orchard_fvk_from_unified_fvk(ufvk) == receivers[TYPECODE_ORCHARD]
+
+    # The re-encoder is the exact inverse of the decode path, and reducing a
+    # unified FVK to its Orchard receiver preserves that receiver's bytes.
+    hrp_u, _, _ = bech32_decode(ufvk)
+    assert encode_unified_fvk(hrp_u, receivers) == ufvk
+    assert split_unified_receivers(orchard_only_ufvk(ufvk)) == {
+        TYPECODE_ORCHARD: receivers[TYPECODE_ORCHARD]}
     print("OK")
 
 
