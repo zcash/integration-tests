@@ -31,6 +31,11 @@
 # Each transaction is broadcast and mined, and its Sapling spends are checked
 # against the scope of the notes it was expected to spend.
 #
+# A proof generation key reveals the incoming viewing key of the scope it
+# belongs to, and only the prover needs it. So every PCZT the wallet returns
+# (created, proved, proved again, signed, and signed before proving) is also
+# checked with pczt_inspect to carry none.
+#
 
 from collections import Counter
 from decimal import Decimal
@@ -118,6 +123,11 @@ CHANGE_ONLY_SPEND = Decimal('0.1')
 # Whether pczt_sign must fail when it cannot sign every input. The wallet holds
 # the key for every spend in this test, so nothing may be left unsigned.
 SIGN_STRICT = True
+
+# The Sapling spends that may carry a proof generation key in a PCZT returned
+# by pczt_create, pczt_prove or pczt_sign. The wallet sets the keys it needs
+# from its seed, and removes them again before returning the PCZT.
+SPENDS_WITH_PROOF_GENERATION_KEY = 0
 
 # The name of the second account, which only receives.
 OTHER_ACCOUNT_NAME = 'recipient'
@@ -215,6 +225,21 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
         self.confirm(result['txid'], acct, scopes, expected_scopes,
                      output_pool)
 
+    def assert_no_proof_generation_keys(self, pczt: str, num_spends: int,
+                                        proofs_complete: bool,
+                                        returned_by: str) -> None:
+        """Assert that `pczt` has `num_spends` Sapling spends, none carrying a
+        proof generation key, and that its Sapling proofs are present or not
+        as `proofs_complete` says."""
+        sapling = self.wallets[0].pczt_inspect(pczt)['sapling']
+        assert_equal(sapling['spends'], num_spends)
+        assert_equal(sapling['proofs_complete'], proofs_complete)
+        assert_equal(
+            sapling['spends_with_proof_generation_key'],
+            SPENDS_WITH_PROOF_GENERATION_KEY,
+            "the PCZT returned by {} should carry no proof generation key"
+            .format(returned_by))
+
     def send_with_pczt_rpcs(self, acct: str, from_addr: str, to_addr: str,
                             amount: Decimal, policy: PrivacyPolicy,
                             expected_scopes: dict, output_pool: Pool) -> None:
@@ -230,19 +255,47 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
             from_addr, [{'address': to_addr, 'amount': amount}],
             MIN_CONFIRMATIONS, policy)
 
+        self.assert_no_proof_generation_keys(
+            created['pczt'], num_spends, False, 'pczt_create')
+
         proved = w.pczt_prove(created['pczt'])
         assert_true(proved['sapling_proven'],
                     "pczt_prove should have created the Sapling proofs")
+        self.assert_no_proof_generation_keys(
+            proved['pczt'], num_spends, True, 'pczt_prove')
 
-        # Proving again is a no-op: the proofs and the keys used to create
-        # them are already in the PCZT.
+        # Proving again is a no-op: the proofs are already in the PCZT, so the
+        # keys that were removed from it are not needed again.
         proved_again = w.pczt_prove(proved['pczt'])
         assert_true(not proved_again['sapling_proven'],
                     "a proven PCZT should need no further Sapling proofs")
+        self.assert_no_proof_generation_keys(
+            proved_again['pczt'], num_spends, True, 'a second pczt_prove')
 
+        # pczt_sign needs the keys pczt_prove removed, and sets them itself.
         signed = w.pczt_sign(proved_again['pczt'], policy, SIGN_STRICT)
         assert_equal(signed['sapling_signed'], num_spends)
         assert_equal(signed['unsigned_sapling'], [])
+        self.assert_no_proof_generation_keys(
+            signed['pczt'], num_spends, True, 'pczt_sign')
+
+        # Neither RPC relies on keys the other left behind, so the same PCZT
+        # can also be signed first and proved afterwards. The transaction this
+        # gives spends the same notes, so it is extracted, which verifies its
+        # proofs and signatures, but not broadcast.
+        signed_first = w.pczt_sign(created['pczt'], policy, SIGN_STRICT)
+        assert_equal(signed_first['sapling_signed'], num_spends)
+        assert_equal(signed_first['unsigned_sapling'], [])
+        self.assert_no_proof_generation_keys(
+            signed_first['pczt'], num_spends, False,
+            'pczt_sign before proving')
+        proved_last = w.pczt_prove(signed_first['pczt'])
+        assert_true(proved_last['sapling_proven'],
+                    "pczt_prove should have created the Sapling proofs")
+        self.assert_no_proof_generation_keys(
+            proved_last['pczt'], num_spends, True,
+            'pczt_prove after signing')
+        w.pczt_extract(proved_last['pczt'])
 
         extracted = w.pczt_extract(signed['pczt'])
         txid = node.sendrawtransaction(extracted['hex'])
