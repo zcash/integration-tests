@@ -9,15 +9,19 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.authproxy import JSONRPCException
 from test_framework.util import (
     COIN,
-    COINBASE_MATURITY,
+    INTERNAL_FEE,
+    MIN_CONFIRMATIONS,
     Pool,
+    Receiver,
+    Rescan,
     account_balance_zat,
     assert_equal,
+    assert_raises_message,
     assert_true,
+    shield_coinbase,
+    unified_address_for,
     wait_and_assert_operationid_status,
     wait_for_account_balance,
-    wait_for_account_spendable,
-    wait_for_mature_coinbase_count,
     wait_for_tx_scanned,
     wait_for_wallet_sync,
 )
@@ -30,21 +34,34 @@ REGTEST_SAPLING_ADDR = "zregtestsapling180m058urhazk8j98zvz9fsq5zd0vd9dpsc8c6edn
 FUND_AMOUNT = Decimal('1')
 FUND_AMOUNT_ZAT = int(FUND_AMOUNT * COIN)
 
-# Blocks mined on top of the funding tx to give the "missed by a late birthday"
-# case a clear gap, while keeping the funding height inside the wallet's
-# rewindable window. z_importkey's rescan="yes" rewinds via `truncate_to_height`,
-# which refuses to rewind below the pruning floor at `tip - COINBASE_MATURITY`;
-# the funded note (and the rewind target) must therefore stay within
-# COINBASE_MATURITY blocks of the tip, so this buffer must be well under 100.
+# Blocks mined on top of the funding tx, so that an import birthday can sit
+# above the funding height and miss the note. Kept well under the 100-block
+# window that zallet's steady-state sync covers, so that the rescan scenario
+# exercises the rewind of recently scanned blocks.
 FUNDING_DEPTH = 20
 
-# Blocks mined to bury the funding note below the finalized boundary (tip -
-# COINBASE_MATURITY) between the rewind scenario and the fresh-import scenario.
-# The rewind (truncate_to_height) can only reach the last COINBASE_MATURITY
-# blocks, while the fresh-import history-recovery scans the finalized region; the
-# two scenarios therefore need the note at different depths, so we run the rewind
-# first (note in the window) and then bury the note before the fresh import.
+# Blocks mined between the rescan scenario and the fresh-import scenario, to
+# move the funding note out of that 100-block window and into the range that
+# zallet's history recovery scans. The two scenarios therefore find the note
+# through different sync paths.
 BURY_DEPTH = 100
+
+# The birthday of the fresh import: the first block, so that the whole chain is
+# scanned for the imported key.
+EARLIEST_BIRTHDAY = 1
+
+# Above any height this test reaches, to check that z_importkey rejects a
+# start height beyond the chain tip.
+HEIGHT_ABOVE_TIP = 999999
+
+# A rescan value that z_importkey does not accept.
+INVALID_RESCAN = 'invalid_rescan'
+
+# A well-formed Sapling address whose key no wallet in this test holds.
+UNKNOWN_SAPLING_ADDR = "zregtestsapling1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle7505hlz3"
+
+# Amount of the send that checks whether an imported key can be spent from.
+SPEND_AMOUNT = Decimal('0.0001')
 
 # Importing a key triggers a background "history recovery" re-scan that
 # re-enhances transactions across the finalized region; on a chain this size
@@ -75,30 +92,26 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
 
         # ---- Phase A: fund the external Sapling address --------------------
         # Neither wallet holds REGTEST_SAPLING_KEY yet, so the funded note is
-        # opaque to both until the key is imported. The funding height is kept
-        # within the rewindable window (last COINBASE_MATURITY blocks) so the
-        # rewind scenario below can reach it.
+        # opaque to both until the key is imported.
         funding_height = self.fund_external_sapling_address()
         self.sync_all()
         wait_for_wallet_sync(node0, w0, timeout=SCAN_TIMEOUT)
         wait_for_wallet_sync(node1, w1, timeout=SCAN_TIMEOUT)
 
         # ---- Phase B: rescan="yes" rewinds to find a missed note -----------
-        # Scenario (zallet #578 / #581): import the key into wallet 1 with a
-        # birthday ABOVE the funding height, so the note is missed; then re-import
-        # the same key with rescan="yes" and a birthday that covers the funding
-        # height. The rewind truncates the scan queue back to just before that
-        # height and re-scans, surfacing the previously-missed note. This runs
-        # while the note is still inside the rewindable window.
+        # Scenario (zallet #578): import the key into wallet 1 with a birthday
+        # ABOVE the funding height, so the note is missed; then re-import the
+        # same key with rescan="yes" from the funding height. The wallet rewinds
+        # to just before that height, lowers the account's birthday to it, and
+        # re-scans, surfacing the previously-missed note.
         before1 = {a['account_uuid'] for a in w1.z_listaccounts()}
-        result1 = w1.z_importkey(REGTEST_SAPLING_KEY, "whenkeyisnew", funding_height + 1)
+        result1 = w1.z_importkey(
+            REGTEST_SAPLING_KEY, Rescan.WHEN_KEY_IS_NEW, funding_height + 1)
         assert_equal(result1['address_type'], 'sapling')
         assert_equal(result1['address'], REGTEST_SAPLING_ADDR)
         imported1 = self.new_account(w1, before1)
         # The note sits below the import birthday, so the imported account starts
-        # empty. (We cannot wait_for_wallet_sync here: after an import zallet's
-        # wallet tip only tracks the finalized region until the chain advances,
-        # so it never re-reports the full node tip on a static chain.)
+        # empty.
         assert_equal(
             account_balance_zat(w1, imported1, Pool.SAPLING), 0,
             "a note funded before the import birthday must NOT be seen yet")
@@ -106,18 +119,12 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         # Isolation: wallet 1 holds the key now, wallet 0 does not.
         self.assert_cannot_export_key(w0)
 
-        # Re-import the SAME key with rescan="yes", rewinding to the funding
-        # height (which must stay within the pruning window, tip -
-        # COINBASE_MATURITY, so rewind there rather than to genesis).
+        # Re-import the SAME key with rescan="yes" from the funding height.
         before_rewind = {a['account_uuid'] for a in w1.z_listaccounts()}
-        w1.z_importkey(REGTEST_SAPLING_KEY, "yes", funding_height)
+        w1.z_importkey(REGTEST_SAPLING_KEY, Rescan.YES, funding_height)
         assert_equal({a['account_uuid'] for a in w1.z_listaccounts()}, before_rewind,
                      "re-importing a known key must not create a new account")
-        # Nudge the sync engine so the re-queued range is scanned promptly. We do
-        # not sync_all here: after an import the wallet tip only tracks the
-        # finalized region, so a full-tip barrier can hang; wait_for_account_balance
-        # polls the balance directly and tolerates the lagging tip.
-        node0.generate(1)
+        self.mine_to_resume_sync(node0)
         assert_equal(
             wait_for_account_balance(w1, imported1, Pool.SAPLING, FUND_AMOUNT_ZAT,
                                      timeout=SCAN_TIMEOUT),
@@ -125,13 +132,7 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
             "rescan='yes' should rewind and surface the previously-missed note")
         assert_equal(w1.z_exportkey(REGTEST_SAPLING_ADDR), REGTEST_SAPLING_KEY)
 
-        # ---- Phase C: bury the funding note below the finalized boundary ---
-        # The fresh-import scenario below relies on the history-recovery scan,
-        # which services the finalized region (tip - COINBASE_MATURITY); mine
-        # enough blocks that the funding height drops out of the rewindable
-        # window and into that region. We wait only wallet 0 to the new tip
-        # (wallet 1 has imported the key, so its tip tracks only the finalized
-        # region and a full sync_all would hang).
+        # ---- Phase C: bury the funding note ---------------------------------
         node0.generate(BURY_DEPTH)
         wait_for_wallet_sync(node0, w0, timeout=SCAN_TIMEOUT)
 
@@ -139,42 +140,29 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         # First, the input-validation cases, while wallet 0 still holds no key
         # (so start_height validation takes the new-key path).
 
-        # start_height above the chain tip should fail.
-        try:
-            w0.z_importkey(REGTEST_SAPLING_KEY, "yes", 999999)
-            assert_true(False, "Should have raised an exception")
-        except JSONRPCException as e:
-            assert_true("Block height out of range" in e.error['message'])
-
-        # Invalid rescan value should fail.
-        try:
-            w0.z_importkey(REGTEST_SAPLING_KEY, "invalid_rescan")
-            assert_true(False, "Should have raised an exception")
-        except JSONRPCException as e:
-            assert_true("Invalid rescan value" in e.error['message'])
-
-        # Invalid key should fail.
-        try:
-            w0.z_importkey("not-a-valid-spending-key")
-            assert_true(False, "Should have raised an exception")
-        except JSONRPCException as e:
-            assert_true("Invalid spending key" in e.error['message'])
-
-        # Export for an address not in the wallet should fail.
-        try:
-            w0.z_exportkey("zregtestsapling1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle7505hlz3")
-            assert_true(False, "Should have raised an exception")
-        except JSONRPCException as e:
-            assert_true("does not hold the spending key" in e.error['message'])
+        assert_raises_message(
+            JSONRPCException, "Block height out of range",
+            w0.z_importkey, REGTEST_SAPLING_KEY, Rescan.YES, HEIGHT_ABOVE_TIP)
+        assert_raises_message(
+            JSONRPCException, "Invalid rescan value",
+            w0.z_importkey, REGTEST_SAPLING_KEY, INVALID_RESCAN)
+        assert_raises_message(
+            JSONRPCException, "Invalid spending key",
+            w0.z_importkey, "not-a-valid-spending-key")
+        assert_raises_message(
+            JSONRPCException, "does not hold the spending key",
+            w0.z_exportkey, UNKNOWN_SAPLING_ADDR)
 
         # Scenario (zallet #579): wallet 0 mined past the funding height while
         # holding no key for REGTEST_SAPLING_ADDR. Importing with an early
         # birthday must reload the keys and surface the now-historical note.
         before0 = {a['account_uuid'] for a in w0.z_listaccounts()}
-        result0 = w0.z_importkey(REGTEST_SAPLING_KEY, "whenkeyisnew", 1)
+        result0 = w0.z_importkey(
+            REGTEST_SAPLING_KEY, Rescan.WHEN_KEY_IS_NEW, EARLIEST_BIRTHDAY)
         assert_equal(result0['address_type'], 'sapling')
         assert_equal(result0['address'], REGTEST_SAPLING_ADDR)
         imported0 = self.new_account(w0, before0)
+        self.mine_to_resume_sync(node0)
         assert_equal(
             wait_for_account_balance(w0, imported0, Pool.SAPLING, FUND_AMOUNT_ZAT,
                                      timeout=SCAN_TIMEOUT),
@@ -205,6 +193,16 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
 
     # -- helpers ------------------------------------------------------------
 
+    def mine_to_resume_sync(self, node):
+        """Mine a block after an import that rewound the wallet.
+
+        The rewind removes the wallet's most recent blocks, and zallet scans
+        them again only once the chain tip changes (zcash/zallet#588). On a
+        static regtest chain that never happens, so the wallet would stay
+        behind the node and report none of the rescanned balance.
+        """
+        node.generate(1)
+
     def new_account(self, wallet, before_uuids):
         """Return the single account_uuid added since `before_uuids`.
 
@@ -230,19 +228,17 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
 
     def assert_cannot_export_key(self, wallet):
         """Assert `wallet` does not hold REGTEST_SAPLING_KEY's spending key."""
-        try:
-            wallet.z_exportkey(REGTEST_SAPLING_ADDR)
-            assert_true(False, "Should have raised an exception")
-        except JSONRPCException as e:
-            assert_true("does not hold the spending key" in e.error['message'])
+        assert_raises_message(
+            JSONRPCException, "does not hold the spending key",
+            wallet.z_exportkey, REGTEST_SAPLING_ADDR)
 
     def fund_external_sapling_address(self):
         """Fund REGTEST_SAPLING_ADDR with FUND_AMOUNT and return its block height.
 
         Wallet 0 (the "funder") shields its own mined coinbase, then sends
         FUND_AMOUNT from that Sapling balance to the external REGTEST_SAPLING_ADDR
-        whose spending key no wallet holds yet. Extra blocks are mined afterwards
-        so the funding height sits DETERMINISM_BUFFER below the tip.
+        whose spending key no wallet holds yet. FUNDING_DEPTH blocks are mined
+        afterwards.
         """
         funder = self.wallets[0]
         fnode = self.nodes[0]
@@ -254,35 +250,19 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         # after the imported (non-spendable) account is added to this wallet.
         facct = funder.z_listaccounts()[0]['account_uuid']
         self.funder_acct = facct
-        fua = funder.z_getaddressforaccount(facct, ['sapling'])['address']
+        fua = unified_address_for(funder, facct, receivers=[Receiver.SAPLING])
 
-        # Mine coinbase to maturity so the funder has something to shield.
-        fnode.generate(COINBASE_MATURITY + 20)
-        wait_for_mature_coinbase_count(
-            funder, fnode.getblockcount() - COINBASE_MATURITY + 1)
-
-        # Shield coinbase into the funder's own Sapling pool.
-        shield = funder.z_shieldcoinbase(ftaddr, fua)
-        shield_txid = wait_and_assert_operationid_status(funder, shield['opid'])
-        assert_true(shield_txid is not None, "coinbase shield should have succeeded")
-        fnode.generate(1)
-        wait_for_tx_scanned(funder, shield_txid)
-        wait_for_account_spendable(
-            funder, facct, Pool.SAPLING, min_zat=FUND_AMOUNT_ZAT + 2 * COIN)
+        shield_coinbase(fnode, funder, ftaddr, fua, facct, Pool.SAPLING)
 
         # Send FUND_AMOUNT from the funder's Sapling to the external address.
-        # fee is None so zallet computes the ZIP-317 fee itself.
         recipients = [{'address': REGTEST_SAPLING_ADDR, 'amount': FUND_AMOUNT}]
-        opid = funder.z_sendmany(fua, recipients, 1, None)
+        opid = funder.z_sendmany(fua, recipients, MIN_CONFIRMATIONS, INTERNAL_FEE)
         fund_txid = wait_and_assert_operationid_status(funder, opid)
         assert_true(fund_txid is not None, "funding send should have succeeded")
         fnode.generate(1)
         wait_for_tx_scanned(funder, fund_txid)
         funding_height = fnode.getblockcount()
 
-        # Mine a small gap on top of the funding tx: enough that a later import
-        # birthday can sit above it (so the note is missed), but shallow enough
-        # that the funding height stays inside the rewindable window.
         fnode.generate(FUNDING_DEPTH)
         self.sync_all()
         return funding_height
@@ -293,7 +273,7 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         The imported account is stored as AccountPurpose::Spending
         { derivation: None }, and the spend path only rebuilds authority from
         seed + ZIP-32 derivation, so z_sendmany bails before signing. This is
-        NOT part of #578/#581 (rescan-on-import); it is a separate bug tracked as
+        NOT part of zallet #578 (rescan-on-import); it is a separate bug tracked as
         zcash/zallet#582, where an imported *spending* key's funds cannot be
         spent. Asserted as a regression bracket: it should fail now, and once
         fixed this assertion flips. If it unexpectedly succeeds, fail loudly so
@@ -301,10 +281,12 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         """
         # Mint the destination on the wallet's own (seed-derived) account, not
         # the imported one, so the send can only fail on the *source* address.
-        dest = wallet.z_getaddressforaccount(self.funder_acct, ['sapling'])['address']
-        recipients = [{'address': dest, 'amount': Decimal('0.0001')}]
+        dest = unified_address_for(
+            wallet, self.funder_acct, receivers=[Receiver.SAPLING])
+        recipients = [{'address': dest, 'amount': SPEND_AMOUNT}]
         try:
-            opid = wallet.z_sendmany(REGTEST_SAPLING_ADDR, recipients, 1, None)
+            opid = wallet.z_sendmany(
+                REGTEST_SAPLING_ADDR, recipients, MIN_CONFIRMATIONS, INTERNAL_FEE)
         except JSONRPCException as e:
             assert_true(
                 "Invalid from address, no payment source found for address."
