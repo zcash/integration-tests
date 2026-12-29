@@ -1620,6 +1620,17 @@ class PrivacyPolicy(str, Enum):
     NO_PRIVACY = 'NoPrivacy'
 
 
+class Rescan(str, Enum):
+    """The `rescan` argument of `z_importkey`: whether to scan the chain from
+    the call's start height for the key's transactions. `YES` scans even when
+    the wallet already holds the key, which rewinds the whole wallet to that
+    height; `WHEN_KEY_IS_NEW` (the default) scans only for a key the wallet did
+    not hold. Being `str`-valued, a member can be passed straight to the RPC."""
+    YES = 'yes'
+    NO = 'no'
+    WHEN_KEY_IS_NEW = 'whenkeyisnew'
+
+
 class UpgradeStatus(str, Enum):
     """The activation status of a network upgrade, as reported in the `status`
     field of each entry of `getblockchaininfo()['upgrades']`. Being `str`-valued,
