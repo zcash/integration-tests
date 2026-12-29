@@ -36,11 +36,23 @@
 # (created, proved, proved again, signed, and signed before proving) is also
 # checked with pczt_inspect to carry none.
 #
+# The wallet derives those keys from its seed, so its age identity is encrypted
+# with a passphrase here, which lets the test lock it. On a locked wallet,
+# pczt_prove and pczt_sign of a PCZT that still needs the seed must ask for the
+# wallet to be unlocked, rather than report a missing key or sign nothing, and
+# pczt_prove of a PCZT that is already proved must still succeed.
+#
+# A second wallet, with a seed of its own, is handed the same PCZTs. Unlocking
+# it cannot help, so locked or not it must report the missing key from
+# pczt_prove, sign nothing in pczt_sign, and add no key to what it returns.
+#
 
 from collections import Counter
 from decimal import Decimal
 from enum import Enum
+from typing import Callable
 
+from test_framework.config import ZalletArgs
 from test_framework.util import (
     COIN,
     INTERNAL_FEE,
@@ -48,13 +60,17 @@ from test_framework.util import (
     FundSource,
     Pool,
     PrivacyPolicy,
+    RPC_VERIFY_ERROR,
+    RPC_WALLET_UNLOCK_NEEDED,
     Receiver,
     RpcProxy,
     account_spendable_zat,
     assert_equal,
     assert_true,
+    expect_rpc_error,
     nu_activation_nu8_at,
     outputs_in_pool,
+    prepare_passphrase_wallets_for_mining,
     shield_coinbase,
     spends_in_pool,
     stop_wallets,
@@ -132,6 +148,28 @@ SPENDS_WITH_PROOF_GENERATION_KEY = 0
 # The name of the second account, which only receives.
 OTHER_ACCOUNT_NAME = 'recipient'
 
+# The passphrase the wallet's age identity is encrypted with.
+WALLET_PASSPHRASE = 'wallet_sapling_pczt_spend'
+
+# How long walletpassphrase keeps the wallet unlocked, in seconds. Longer than
+# the test runs, so the wallet only locks when the test locks it.
+UNLOCK_SECONDS = 24 * 60 * 60
+
+# The message of the error a locked wallet returns.
+WALLET_LOCKED_MESSAGE = 'Wallet is locked'
+
+# The wallet that owns the funds and builds every transaction, and the wallet
+# with another seed that is handed the first one's PCZTs.
+SPENDING_WALLET = 0
+FOREIGN_WALLET = 1
+
+# What pczt_prove's error names when a Sapling spend has no proof generation
+# key and the wallet could not derive one.
+MISSING_PROOF_GENERATION_KEY = 'MissingProofGenerationKey'
+
+# Whether pczt_sign may leave inputs unsigned, as the foreign wallet must.
+SIGN_LENIENT = False
+
 
 class NoteScope(str, Enum):
     """Which of an account's keys a Sapling note was received under."""
@@ -158,10 +196,71 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
     def __init__(self) -> None:
         super().__init__()
         self.activation_heights = nu_activation_nu8_at(NU8_HEIGHT)
+        # The framework runs one node per wallet.
+        self.num_nodes = 2
+        self.num_wallets = 2
+
+    def prepare_wallets(self) -> None:
+        zallet_args = [
+            ZalletArgs(activation_heights=self.activation_heights)
+            for _ in range(self.num_wallets)
+        ]
+        self.miner_addresses = prepare_passphrase_wallets_for_mining(
+            self.num_wallets, self.options.tmpdir, WALLET_PASSPHRASE,
+            zallet_args=zallet_args)
+
+    def setup_wallets(self) -> list[RpcProxy]:
+        """Start the wallets, which start locked, and unlock them."""
+        wallets = super().setup_wallets()
+        for wallet in wallets:
+            wallet.walletpassphrase(WALLET_PASSPHRASE, UNLOCK_SECONDS)
+        return wallets
+
+    def assert_wallet_unlock_needed(self, rpc: Callable, *args) -> None:
+        """Assert that `rpc(*args)` fails because the wallet is locked."""
+        error = expect_rpc_error(rpc, *args).error
+        assert_equal(error['code'], RPC_WALLET_UNLOCK_NEEDED)
+        assert_equal(error['message'], WALLET_LOCKED_MESSAGE)
+
+    def assert_foreign_wallet_cannot_prove_or_sign(
+            self, pczt: str, num_spends: int, has_proofs: bool,
+            policy: PrivacyPolicy) -> None:
+        """Assert that the wallet with another seed, locked or unlocked,
+        reports the missing key from pczt_prove of `pczt` (or has nothing to
+        prove, if `has_proofs`), signs none of its `num_spends` Sapling spends,
+        and adds no proof generation key to it."""
+        foreign = self.wallets[FOREIGN_WALLET]
+        for lock_wallet in (False, True):
+            if lock_wallet:
+                foreign.walletlock()
+
+            if has_proofs:
+                proved = foreign.pczt_prove(pczt)
+                assert_true(not proved['sapling_proven'],
+                            "a proven PCZT should need no further Sapling proofs")
+                assert_equal(proved['pczt'], pczt)
+            else:
+                error = expect_rpc_error(foreign.pczt_prove, pczt).error
+                assert_equal(error['code'], RPC_VERIFY_ERROR)
+                assert_true(MISSING_PROOF_GENERATION_KEY in error['message'],
+                            "unexpected pczt_prove error: %s" % error['message'])
+
+            signed = foreign.pczt_sign(pczt, policy, SIGN_LENIENT)
+            assert_equal(signed['sapling_signed'], 0)
+            assert_equal(len(signed['unsigned_sapling']), num_spends)
+            self.assert_no_proof_generation_keys(
+                signed['pczt'], num_spends, has_proofs,
+                "the foreign wallet's pczt_sign")
+
+            error = expect_rpc_error(
+                foreign.pczt_sign, pczt, policy, SIGN_STRICT).error
+            assert_equal(error['code'], RPC_VERIFY_ERROR)
+        foreign.walletpassphrase(WALLET_PASSPHRASE, UNLOCK_SECONDS)
 
     def mine_to_with_wallet_stopped(self, height: int) -> RpcProxy:
-        """Mine to `height` with the wallet stopped, then restart it and block
-        until it has scanned the new blocks. Returns the new RPC handle.
+        """Mine to `height` with the wallets stopped, then restart them and
+        block until they have scanned the new blocks. Returns the spending
+        wallet's new RPC handle.
 
         The wallet is stopped because Zallet's chain follower can die when the
         node gains blocks much faster than it reads them, after which the
@@ -175,7 +274,7 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
                 min(OFFLINE_MINING_BATCH, height - node.getblockcount()))
         self.wallets = self.setup_wallets()
         sync_blocks(self.nodes, self.wallets, timeout=CATCH_UP_TIMEOUT)
-        return self.wallets[0]
+        return self.wallets[SPENDING_WALLET]
 
     def mine_to(self, height: int) -> None:
         """Mine to `height` with the wallet running."""
@@ -192,7 +291,7 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
         taken before the transaction was built, and that it pays into
         `output_pool`."""
         node = self.nodes[0]
-        w = self.wallets[0]
+        w = self.wallets[SPENDING_WALLET]
         assert_true(txid in node.getrawmempool(),
                     "the transaction should be in the mempool")
         node.generate(1)
@@ -216,7 +315,7 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
                           output_pool: Pool) -> None:
         """Spend `acct`'s Sapling funds with z_sendfromaccount and confirm the
         transaction (see `confirm`)."""
-        w = self.wallets[0]
+        w = self.wallets[SPENDING_WALLET]
         scopes = sapling_note_scopes(w, acct)
         result = w.z_sendfromaccount(
             acct, FundSource.SAPLING,
@@ -231,7 +330,7 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
         """Assert that `pczt` has `num_spends` Sapling spends, none carrying a
         proof generation key, and that its Sapling proofs are present or not
         as `proofs_complete` says."""
-        sapling = self.wallets[0].pczt_inspect(pczt)['sapling']
+        sapling = self.wallets[SPENDING_WALLET].pczt_inspect(pczt)['sapling']
         assert_equal(sapling['spends'], num_spends)
         assert_equal(sapling['proofs_complete'], proofs_complete)
         assert_equal(
@@ -247,7 +346,7 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
         pczt_extract, broadcast the result, and confirm the transaction (see
         `confirm`)."""
         node = self.nodes[0]
-        w = self.wallets[0]
+        w = self.wallets[SPENDING_WALLET]
         scopes = sapling_note_scopes(w, acct)
         num_spends = sum(expected_scopes.values())
 
@@ -258,6 +357,17 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
         self.assert_no_proof_generation_keys(
             created['pczt'], num_spends, False, 'pczt_create')
 
+        # Both RPCs need the seed for this PCZT, so a locked wallet must say
+        # that it is locked.
+        self.assert_foreign_wallet_cannot_prove_or_sign(
+            created['pczt'], num_spends, False, policy)
+
+        w.walletlock()
+        self.assert_wallet_unlock_needed(w.pczt_prove, created['pczt'])
+        self.assert_wallet_unlock_needed(
+            w.pczt_sign, created['pczt'], policy, SIGN_STRICT)
+        w.walletpassphrase(WALLET_PASSPHRASE, UNLOCK_SECONDS)
+
         proved = w.pczt_prove(created['pczt'])
         assert_true(proved['sapling_proven'],
                     "pczt_prove should have created the Sapling proofs")
@@ -265,12 +375,23 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
             proved['pczt'], num_spends, True, 'pczt_prove')
 
         # Proving again is a no-op: the proofs are already in the PCZT, so the
-        # keys that were removed from it are not needed again.
-        proved_again = w.pczt_prove(proved['pczt'])
-        assert_true(not proved_again['sapling_proven'],
-                    "a proven PCZT should need no further Sapling proofs")
-        self.assert_no_proof_generation_keys(
-            proved_again['pczt'], num_spends, True, 'a second pczt_prove')
+        # keys that were removed from it are not needed again. That makes it
+        # work on a locked wallet too, while signing still needs the seed.
+        for lock_wallet in (False, True):
+            if lock_wallet:
+                w.walletlock()
+            proved_again = w.pczt_prove(proved['pczt'])
+            assert_true(not proved_again['sapling_proven'],
+                        "a proven PCZT should need no further Sapling proofs")
+            self.assert_no_proof_generation_keys(
+                proved_again['pczt'], num_spends, True, 'a second pczt_prove')
+            assert_equal(proved_again['pczt'], proved['pczt'])
+        self.assert_wallet_unlock_needed(
+            w.pczt_sign, proved_again['pczt'], policy, SIGN_STRICT)
+        w.walletpassphrase(WALLET_PASSPHRASE, UNLOCK_SECONDS)
+
+        self.assert_foreign_wallet_cannot_prove_or_sign(
+            proved['pczt'], num_spends, True, policy)
 
         # pczt_sign needs the keys pczt_prove removed, and sets them itself.
         signed = w.pczt_sign(proved_again['pczt'], policy, SIGN_STRICT)
@@ -304,7 +425,7 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
 
     def run_test(self) -> None:
         node = self.nodes[0]
-        w = self.wallets[0]
+        w = self.wallets[SPENDING_WALLET]
         taddr = self.miner_addresses[0]
 
         self.sync_all()
