@@ -124,7 +124,6 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         w1.z_importkey(REGTEST_SAPLING_KEY, Rescan.YES, funding_height)
         assert_equal({a['account_uuid'] for a in w1.z_listaccounts()}, before_rewind,
                      "re-importing a known key must not create a new account")
-        self.mine_to_resume_sync(node0)
         assert_equal(
             wait_for_account_balance(w1, imported1, Pool.SAPLING, FUND_AMOUNT_ZAT,
                                      timeout=SCAN_TIMEOUT),
@@ -162,7 +161,6 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         assert_equal(result0['address_type'], 'sapling')
         assert_equal(result0['address'], REGTEST_SAPLING_ADDR)
         imported0 = self.new_account(w0, before0)
-        self.mine_to_resume_sync(node0)
         assert_equal(
             wait_for_account_balance(w0, imported0, Pool.SAPLING, FUND_AMOUNT_ZAT,
                                      timeout=SCAN_TIMEOUT),
@@ -192,16 +190,6 @@ class WalletImportExportKeyTest(BitcoinTestFramework):
         self.assert_spend_from_imported_key_fails(w0)
 
     # -- helpers ------------------------------------------------------------
-
-    def mine_to_resume_sync(self, node):
-        """Mine a block after an import that rewound the wallet.
-
-        The rewind removes the wallet's most recent blocks, and zallet scans
-        them again only once the chain tip changes (zcash/zallet#588). On a
-        static regtest chain that never happens, so the wallet would stay
-        behind the node and report none of the rescanned balance.
-        """
-        node.generate(1)
 
     def new_account(self, wallet, before_uuids):
         """Return the single account_uuid added since `before_uuids`.
