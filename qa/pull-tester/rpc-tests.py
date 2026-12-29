@@ -288,6 +288,7 @@ NEW_SCRIPTS= [
     'wallet_ironwood.py',
     'wallet_changeaddresses.py',
     'wallet_legacy_pool_spend.py',
+    'wallet_imported_sapling_key_spend.py',
     # vv Tests less than 60s vv
     'addnode.py',
     'wallet_z_shieldcoinbase.py',
