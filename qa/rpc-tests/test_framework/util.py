@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import os
+import pty
+import select
 import sys
 
 from binascii import hexlify, unhexlify
@@ -1211,6 +1213,122 @@ def prepare_wallets_for_mining(num_wallets, dirname, binary=None, zallet_args=No
         (miner_address, _) = process.communicate()
 
         miner_addresses.append(miner_address)
+    return miner_addresses
+
+# The name of a wallet's age identity file inside its datadir, which is where
+# zallet looks for it by default.
+ZALLET_IDENTITY_FILE = "encryption-identity.txt"
+
+# What zallet's prompt for the passphrase of an encrypted identity contains.
+PASSPHRASE_PROMPT = b"passphrase"
+
+# How long to wait for a zallet command run on a terminal to prompt or to exit,
+# in seconds.
+TERMINAL_COMMAND_TIMEOUT = 120
+
+# The JSON-RPC error code zallet returns when a request needs key material and
+# the wallet is locked (`RPC_WALLET_UNLOCK_NEEDED` in zcashd).
+RPC_WALLET_UNLOCK_NEEDED = -13
+
+# The JSON-RPC error code zallet returns when a transaction, or a step of
+# building one, fails verification (`RPC_VERIFY_ERROR` in zcashd).
+RPC_VERIFY_ERROR = -25
+
+
+def run_zallet_with_passphrase(args: Sequence[str], passphrase: str) -> str:
+    """Run a zallet command that prompts for the passphrase of its encrypted
+    identity, answer the prompt, and return the command's standard output.
+
+    The commands that unlock the keystore themselves (`init-wallet-encryption`,
+    `regtest generate-account-and-miner-address`) read the passphrase from the
+    controlling terminal and take it no other way, so the command is run on a
+    pseudo-terminal. Its standard output stays a pipe, to keep what it prints
+    apart from the log lines and the prompt, which go to the terminal.
+    """
+    # With a pinentry program installed, the prompt would go to it instead.
+    env = dict(os.environ, PINENTRY_PROGRAM="")
+    out_read, out_write = os.pipe()
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.close(out_read)
+        os.dup2(out_write, sys.stdout.fileno())
+        os.execve(args[0], list(args), env)
+    os.close(out_write)
+
+    stdout = b""
+    shown = b""
+    answered = False
+    open_fds = [terminal, out_read]
+    while open_fds:
+        ready, _, _ = select.select(open_fds, [], [], TERMINAL_COMMAND_TIMEOUT)
+        if not ready:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            raise Exception("%s did not finish; it printed: %r" % (args, shown))
+        for fd in ready:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                # Reading a pseudo-terminal whose other end has closed.
+                data = b""
+            if not data:
+                open_fds.remove(fd)
+            elif fd == out_read:
+                stdout += data
+            else:
+                shown += data
+                if not answered and PASSPHRASE_PROMPT in shown:
+                    os.write(terminal, (passphrase + "\n").encode())
+                    answered = True
+    os.close(terminal)
+    os.close(out_read)
+    _, status = os.waitpid(pid, 0)
+    exit_code = os.waitstatus_to_exitcode(status)
+    if exit_code != 0 or not answered:
+        raise Exception("%s exited with %d, passphrase prompt %s; it printed: %r" % (
+            args, exit_code, "answered" if answered else "not shown", shown))
+    return stdout.decode()
+
+
+def prepare_passphrase_wallets_for_mining(num_wallets, dirname, passphrase,
+                                          zallet_args=None):
+    """
+    Like `prepare_wallets_for_mining`, for wallets whose age identity is
+    encrypted with `passphrase`.
+
+    Such a wallet starts locked: `walletpassphrase` unlocks it and `walletlock`
+    locks it again. With the plain identity the other wallets use, the keystore
+    is never locked and `walletlock` does nothing.
+    """
+    if zallet_args is None: zallet_args = [ None for _ in range(num_wallets) ]
+    zallet = zallet_binary()
+    miner_addresses = []
+    for i in range(num_wallets):
+        datadir = wallet_dir(dirname, i)
+        if os.path.exists(os.path.join(datadir, "wallet.db")):
+            raise Exception('Wallet %d already exists, cannot prepare it for mining' % i)
+
+        update_zallet_conf(datadir, rpc_port(i), wallet_rpc_port(i), zallet_args[i],
+                           indexer_port=indexer_rpc_port(i),
+                           zebra_state_dir=node_dir(dirname, i))
+
+        # Replace the plain identity copied from the defaults.
+        os.remove(os.path.join(datadir, ZALLET_IDENTITY_FILE))
+        subprocess.run(
+            [ zallet, "-d="+datadir, "generate-encryption-identity",
+              "--passphrase", "--passphrase-file", "-" ],
+            input=passphrase + "\n", text=True, check=True,
+            stdout=subprocess.DEVNULL)
+
+        run_zallet_with_passphrase(
+            [ zallet, "-d="+datadir, "init-wallet-encryption" ], passphrase)
+
+        # Encrypts to the identity's public key, so it needs no passphrase.
+        subprocess.run([ zallet, "-d="+datadir, "generate-mnemonic" ], check=True)
+
+        miner_addresses.append(run_zallet_with_passphrase(
+            [ zallet, "-d="+datadir, "regtest", "generate-account-and-miner-address" ],
+            passphrase))
     return miner_addresses
 
 def start_wallets(num_wallets, dirname, extra_args=None, rpchost=None, binary=None, zallet_args=None):
