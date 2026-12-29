@@ -3,10 +3,11 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
-"""Fund zcashd fixture keys before migration and check who owns each credit."""
+"""Fund zcashd keys before migration, check their credits, then spend Sapling notes and change."""
 
 import os
 import sqlite3
+import time
 
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -59,12 +60,22 @@ from test_framework.zcashd_migration import (
 # beyond the payment on our short regtest chain.
 NU6_2_PHASE = 9
 
+# The phase 00 wallet used zcashd 2.1.0-1. Its Sapling keys derive from
+# the legacy HD seed, unlike the mnemonic-derived children in phase 09.
+LEGACY_SEED_PHASE = 0
+
 # Distinct amounts make even an exchange of two credits detectable.
 HD_AMOUNT = Decimal('0.01')
 IMPORTED_AMOUNT = Decimal('0.02')
+LEGACY_SEED_AMOUNT = Decimal('0.03')
 VIEW_ONLY_AMOUNT = Decimal('0.04')
 UA_SAPLING_AMOUNT = Decimal('0.08')
 UA_TRANSPARENT_AMOUNT = Decimal('0.16')
+
+# Leave change even from the smaller HD note, then spend part of that
+# change. Both sends leave room for the wallet's ZIP 317 fee.
+FIRST_SEND = Decimal('0.005')
+SECOND_SEND = Decimal('0.002')
 
 # Include the view-only account in the confirmed output inventory.
 INCLUDE_WATCH_ONLY = True
@@ -79,10 +90,21 @@ class Payment(NamedTuple):
     watch_only: bool = False
 
 
-def fixture_payments(funder) -> list[Payment]:
+class FixturePayments(NamedTuple):
+    hd: Payment
+    imported: Payment
+    legacy_seed: Payment
+    viewing: Payment
+    ua_sapling: Payment
+    ua_transparent: Payment
+
+
+def fixture_payments(funder) -> FixturePayments:
     phases = load_phase_manifests(test_wallet_path())
     phase = next(p for p in phases if p['phase'] == NU6_2_PHASE)
+    early = next(p for p in phases if p['phase'] == LEGACY_SEED_PHASE)
     hd = phase['viewing_keys']['sapling'][0]
+    legacy = early['viewing_keys']['sapling'][0]
     imported = phase['imported_keys'][ImportedKeyKind.SAPLING_SPENDING]
     viewing = phase['imported_keys'][ImportedKeyKind.SAPLING_VIEWING]
 
@@ -92,16 +114,18 @@ def fixture_payments(funder) -> list[Payment]:
     receivers = funder.z_listunifiedreceivers(unified['address'])
     ua_dfvk = sapling_dfvk_from_unified_fvk(unified['viewing_key'])
     assert_true(ua_dfvk is not None, "Fixture UA lacks a Sapling key")
-    return [
-        Payment(hd['address'], HD_AMOUNT,
-                sapling_dfvk_from_extfvk(hd['viewing_key']), Pool.SAPLING),
-        Payment(imported['address'], IMPORTED_AMOUNT,
-                sapling_dfvk_from_extfvk(imported['viewing_key']), Pool.SAPLING),
-        Payment(viewing['address'], VIEW_ONLY_AMOUNT,
-                sapling_dfvk_from_extfvk(viewing['key']), Pool.SAPLING, watch_only=True),
-        Payment(receivers[Receiver.SAPLING], UA_SAPLING_AMOUNT, ua_dfvk, Pool.SAPLING),
-        Payment(receivers[Receiver.P2PKH], UA_TRANSPARENT_AMOUNT, ua_dfvk, Pool.TRANSPARENT),
-    ]
+    return FixturePayments(
+        hd=Payment(hd['address'], HD_AMOUNT,
+                   sapling_dfvk_from_extfvk(hd['viewing_key']), Pool.SAPLING),
+        imported=Payment(imported['address'], IMPORTED_AMOUNT,
+                         sapling_dfvk_from_extfvk(imported['viewing_key']), Pool.SAPLING),
+        legacy_seed=Payment(legacy['address'], LEGACY_SEED_AMOUNT,
+                            sapling_dfvk_from_extfvk(legacy['viewing_key']), Pool.SAPLING),
+        viewing=Payment(viewing['address'], VIEW_ONLY_AMOUNT,
+                        sapling_dfvk_from_extfvk(viewing['key']), Pool.SAPLING, watch_only=True),
+        ua_sapling=Payment(receivers[Receiver.SAPLING], UA_SAPLING_AMOUNT, ua_dfvk, Pool.SAPLING),
+        ua_transparent=Payment(receivers[Receiver.P2PKH], UA_TRANSPARENT_AMOUNT, ua_dfvk, Pool.TRANSPARENT),
+    )
 
 
 def expected_credits(conn, payments, funding_height):
@@ -120,7 +144,7 @@ def expected_credits(conn, payments, funding_height):
                         account, birthdays[account], funding_height))
         credits[account, payment.pool, zat(payment.amount), payment.watch_only, payment.address] += 1
     # Only the two receivers of the same UA share an account.
-    assert_equal(4, len({account for account, *_ in credits}))
+    assert_equal(5, len({account for account, *_ in credits}))
     return credits
 
 
@@ -135,6 +159,10 @@ def check_funding_outputs(outputs, txid, credits):
     for output in funded:
         assert_true(output['confirmations'] >= MIN_CONFIRMATIONS,
                     "Insufficient confirmations for " + txid)
+
+
+def spendable(balance):
+    return 0 if balance is None else balance['spendable']['valueZat']
 
 
 def check_balances(wallet, credits, txid):
@@ -159,9 +187,6 @@ def check_balances(wallet, credits, txid):
     for account, pools in expected.items():
         assert_equal(pools, inventory[account], account + " funded outputs")
 
-    def spendable(balance):
-        return 0 if balance is None else balance['spendable']['valueZat']
-
     seen = set()
     for row in rows:
         account = row['account_uuid']
@@ -176,6 +201,111 @@ def check_balances(wallet, credits, txid):
             assert_equal(pools[pool], spendable(balance), "%s %s balance" % (account, pool))
         assert_equal(sum(pools.values()), spendable(row['total']), account + " total")
     assert_equal(set(), inventory.keys() - seen, "Missing balances for confirmed outputs")
+    return {o['address']: o for o in outputs if o['txid'] == txid}
+
+
+def wait_for_sapling_balances(wallet, expected, txid, timeout=120):
+    # A minimum wait accepts the sender's old, higher balance. Total balances
+    # include unrelated pending transactions from the original wallet.dat.
+    deadline = time.monotonic() + timeout
+    while True:
+        actual = {}
+        for row in wallet.z_getbalances(MIN_CONFIRMATIONS)['accounts']:
+            account = row['account_uuid']
+            if account in expected:
+                assert_true(account not in actual, "Duplicate balance for " + account)
+                actual[account] = spendable(row.get(Pool.SAPLING))
+        if actual == expected:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError("Sapling balances after %s: expected %s, got %s" % (
+                txid, expected, actual))
+        time.sleep(1)
+
+
+class SaplingInventory:
+    """Carry the verified funding credits forward across all senders."""
+
+    def __init__(self, funded):
+        self.balances = Counter()
+        self.notes = {}
+        self.txids = set()
+        for output in funded.values():
+            if output['pool'] == Pool.SAPLING:
+                self.balances[output['account_uuid']] += output['valueZat']
+                self.notes[output['txid'], output['outindex']] = (
+                    output['account_uuid'], output['valueZat'])
+                self.txids.add(output['txid'])
+
+    def check_unspent(self, outputs, txid, sender):
+        # The sender started with just its funding note. Also check our
+        # transactions across all accounts so spent notes cannot reappear
+        # under another owner. Keep duplicate rows visible.
+        actual = Counter(((o['txid'], o['outindex']), (o['account_uuid'], o['valueZat']))
+                         for o in outputs if o['pool'] == Pool.SAPLING
+                         and (o['txid'] in self.txids or o['account_uuid'] == sender))
+        assert_equal(Counter(self.notes.items()), actual, "Unspent notes after " + txid)
+
+
+def spend_and_check_change(node, wallet, source, recipient, expected):
+    sender = source['account_uuid']
+    receiver = recipient['account_uuid']
+    assert_true(sender != receiver, "Expected a distinct Sapling recipient")
+
+    # Start with the one note paid before migration. After the first send,
+    # only its change notes are eligible inputs for the second send.
+    input_txid = source['txid']
+    for amount in (FIRST_SEND, SECOND_SEND):
+        payment = {'address': recipient['address'], 'amount': amount}
+        opid = wallet.z_sendmany(source['address'], [payment], MIN_CONFIRMATIONS,
+                                INTERNAL_FEE, PrivacyPolicy.FULL_PRIVACY)
+        txid = wait_and_assert_operationid_status(wallet, opid)
+        block = node.generate(MIN_CONFIRMATIONS)[0]
+        assert_true(txid in node.getblock(block)['tx'], "Not mined: " + txid)
+
+        # The sender can already see the fee before the confirming block
+        # has reached the wallet's unspent output inventory.
+        sync_blocks([node], [wallet])
+        view = wait_for_tx_scanned(wallet, txid)
+        spent = 0
+        assert_true(view['spends'], "No spends for " + txid)
+        for spend in view['spends']:
+            assert_equal(Pool.SAPLING, spend['pool'], txid)
+            assert_equal(sender, spend['account_uuid'], txid)
+            prev = (spend['txidPrev'], spend['outputPrev'])
+            assert_equal(input_txid, spend['txidPrev'], txid)
+            assert_true(prev in expected.notes, "Unexpected input %s for %s" % (prev, txid))
+            assert_equal(expected.notes.pop(prev), (sender, spend['valueZat']), txid)
+            spent += spend['valueZat']
+
+        debit = zat(amount) + zat(view['fee'])
+        change = spent - debit
+        assert_true(change > 0, "Expected Sapling change for " + txid)
+        expected.balances[sender] -= debit
+        expected.balances[receiver] += zat(amount)
+        wait_for_sapling_balances(wallet, expected.balances, txid)
+
+        outputs = wallet.z_listunspent(
+            MIN_CONFIRMATIONS, NO_MAX_CONFIRMATIONS, INCLUDE_WATCH_ONLY)
+        created = [o for o in outputs if o['txid'] == txid]
+        assert_equal(len(created), len({o['outindex'] for o in created}), txid)
+        paid = []
+        returned = 0
+        for output in created:
+            assert_equal(Pool.SAPLING, output['pool'], txid)
+            assert_true(not output['is_watch_only'] and output['confirmations'] >= MIN_CONFIRMATIONS,
+                        "Expected confirmed spending account output for " + txid)
+            if output['walletInternal']:
+                assert_equal(sender, output['account_uuid'], "Change owner for " + txid)
+                returned += output['valueZat']
+            else:
+                paid.append((output['account_uuid'], output['address'], output['valueZat']))
+            expected.notes[txid, output['outindex']] = (output['account_uuid'], output['valueZat'])
+        assert_equal([(receiver, recipient['address'], zat(amount))], paid, txid)
+        assert_equal(change, returned, "Change accounting for " + txid)
+        expected.txids.add(txid)
+        expected.check_unspent(outputs, txid, sender)
+        input_txid = txid
 
 
 class ZcashdKeyImportScanTest(IronwoodTestFramework):
@@ -223,7 +353,18 @@ class ZcashdKeyImportScanTest(IronwoodTestFramework):
         self.wallets.append(wallet)
         sync_blocks(self.nodes, self.wallets, timeout=300)
 
-        check_balances(wallet, expected, txid)
+        funded = check_balances(wallet, expected, txid)
+        inventory = SaplingInventory(funded)
+        recipient = funded[payments.ua_sapling.address]
+        sources = {
+            "imported key": funded[payments.imported.address],
+            "mnemonic-derived legacy HD child": funded[payments.hd.address],
+            "pre-v4.7.0 legacy-seed key": funded[payments.legacy_seed.address],
+        }
+        assert_equal(3, len({s['account_uuid'] for s in sources.values()}), "Distinct Sapling senders")
+        for kind, source in sources.items():
+            print("Spending from the migrated %s and spending its change..." % kind)
+            spend_and_check_change(node, wallet, source, recipient, inventory)
 
 
 if __name__ == '__main__':
