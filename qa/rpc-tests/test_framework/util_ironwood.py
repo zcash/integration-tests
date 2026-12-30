@@ -26,6 +26,9 @@ from test_framework.util import (
     shield_coinbase,
     spends_in_pool,
     start_wallets,
+    stop_wallets,
+    wait_for_wallet_sync,
+    wait_zallets,
 )
 
 
@@ -60,6 +63,17 @@ class IronwoodTestFramework(BitcoinTestFramework):
         ]
         return start_wallets(
             self.num_wallets, self.options.tmpdir, zallet_args=zallet_args)
+
+    def restart_wallet(self, sync_timeout: int = 60) -> RpcProxy:
+        """Stop and restart zallet, reusing the persisted wallet DB, then block
+        until it has resynced to the node tip, for up to `sync_timeout`
+        seconds. Returns the new RPC handle."""
+        stop_wallets(self.wallets)
+        wait_zallets()
+        self.wallets = self.setup_wallets()
+        wait_for_wallet_sync(self.nodes[0], self.wallets[0],
+                             timeout=sync_timeout)
+        return self.wallets[0]
 
 
 def shield_coinbase_into_ironwood(node: RpcProxy, wallet: RpcProxy, taddr: str,

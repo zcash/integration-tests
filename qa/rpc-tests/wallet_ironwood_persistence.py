@@ -23,15 +23,11 @@ from decimal import Decimal
 from test_framework.util import (
     COIN,
     Pool,
-    RpcProxy,
     assert_equal,
     assert_true,
     ironwood_notes,
     self_send,
-    stop_wallets,
     wait_for_account_spendable,
-    wait_for_wallet_sync,
-    wait_zallets,
 )
 from test_framework.util_ironwood import (
     IronwoodTestFramework,
@@ -46,15 +42,6 @@ V6_VERSION_GROUP_ID = "d884b698"
 
 
 class WalletIronwoodPersistenceTest(IronwoodTestFramework):
-
-    def restart_wallet(self) -> RpcProxy:
-        """Stop and restart zallet, reusing the persisted wallet DB, then block
-        until it has resynced to the node tip. Returns the new RPC handle."""
-        stop_wallets(self.wallets)
-        wait_zallets()
-        self.wallets = self.setup_wallets()
-        wait_for_wallet_sync(self.nodes[0], self.wallets[0])
-        return self.wallets[0]
 
     def run_test(self) -> None:
         node = self.nodes[0]
