@@ -269,6 +269,7 @@ NEW_SCRIPTS= [
     # Mines past the ZIP 212 grace period (32,256 blocks), which the wallet
     # then scans.
     'wallet_sapling_pczt_spend.py',
+    'wallet_sapling_to_ironwood.py',
     # vv Tests less than 10m vv
     # These Ironwood tests span the NU6.3 activation boundary or chain many
     # cross-pool sends, so they mine several coinbase-maturity windows.
