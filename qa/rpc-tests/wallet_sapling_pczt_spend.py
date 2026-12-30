@@ -73,25 +73,15 @@ from test_framework.util import (
     prepare_passphrase_wallets_for_mining,
     shield_coinbase,
     spends_in_pool,
-    stop_wallets,
-    sync_blocks,
     wait_account_settled,
     wait_and_assert_operationid_status,
     wait_for_tx_scanned,
-    wait_zallets,
 )
-from test_framework.util_ironwood import IronwoodTestFramework
-
-# The number of blocks after Canopy activation during which a Sapling or Orchard
-# output may still use the pre-ZIP 212 note plaintext (ZIP 212's grace period).
-# Zallet's PCZT builder refuses a transaction with a Sapling bundle until the
-# grace period is over.
-ZIP212_GRACE_PERIOD = 32256
-
-# Canopy activates at height 1 in every schedule this framework uses, so the
-# grace period is over for a transaction built once the tip is at this height.
-CANOPY_HEIGHT = 1
-ZIP212_GRACE_END = CANOPY_HEIGHT + ZIP212_GRACE_PERIOD
+from test_framework.util_ironwood import (
+    CATCH_UP_TIMEOUT,
+    ZIP212_GRACE_END,
+    IronwoodTestFramework,
+)
 
 # Defer NU8 far enough past the grace period for the two pre-NU8 spends, each
 # mined in a block of its own, with room to spare.
@@ -100,16 +90,6 @@ NU8_HEIGHT = ZIP212_GRACE_END + 20
 # Blocks mined past the activation height before the post-NU8 spends, so NU8 is
 # active at the tip and not only for the block being built.
 BLOCKS_PAST_NU8 = 3
-
-# How many blocks to mine per `generate` call while the wallet is stopped, and
-# while it is running. A running wallet is given each batch to scan before the
-# next is mined.
-OFFLINE_MINING_BATCH = 500
-ONLINE_MINING_BATCH = 25
-
-# How long to wait for the wallet to scan the chain mined while it was stopped,
-# and for its notes to be spendable again afterwards, in seconds.
-CATCH_UP_TIMEOUT = 3600
 
 # The Sapling notes the account is paid before the grace period ends, each in a
 # transaction of its own: two for the pre-NU8 spends, and one for the post-NU8
@@ -256,33 +236,6 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
                 foreign.pczt_sign, pczt, policy, SIGN_STRICT).error
             assert_equal(error['code'], RPC_VERIFY_ERROR)
         foreign.walletpassphrase(WALLET_PASSPHRASE, UNLOCK_SECONDS)
-
-    def mine_to_with_wallet_stopped(self, height: int) -> RpcProxy:
-        """Mine to `height` with the wallets stopped, then restart them and
-        block until they have scanned the new blocks. Returns the spending
-        wallet's new RPC handle.
-
-        The wallet is stopped because Zallet's chain follower can die when the
-        node gains blocks much faster than it reads them, after which the
-        wallet never advances (zcash/zallet#1060). It also makes the mining
-        quicker."""
-        node = self.nodes[0]
-        stop_wallets(self.wallets)
-        wait_zallets()
-        while node.getblockcount() < height:
-            node.generate(
-                min(OFFLINE_MINING_BATCH, height - node.getblockcount()))
-        self.wallets = self.setup_wallets()
-        sync_blocks(self.nodes, self.wallets, timeout=CATCH_UP_TIMEOUT)
-        return self.wallets[SPENDING_WALLET]
-
-    def mine_to(self, height: int) -> None:
-        """Mine to `height` with the wallet running."""
-        node = self.nodes[0]
-        while node.getblockcount() < height:
-            node.generate(
-                min(ONLINE_MINING_BATCH, height - node.getblockcount()))
-            self.sync_all()
 
     def confirm(self, txid: str, acct: str, scopes: dict,
                 expected_scopes: dict, output_pool: Pool) -> None:
@@ -465,7 +418,8 @@ class WalletSaplingPcztSpendTest(IronwoodTestFramework):
 
         print("Setup: mining past the ZIP 212 grace period, to height {}..."
               .format(ZIP212_GRACE_END))
-        w = self.mine_to_with_wallet_stopped(ZIP212_GRACE_END)
+        self.mine_to_with_wallets_stopped(ZIP212_GRACE_END)
+        w = self.wallets[SPENDING_WALLET]
         wait_account_settled(w, acct, timeout=CATCH_UP_TIMEOUT)
         assert_equal(
             Counter(sapling_note_scopes(w, acct).values()),

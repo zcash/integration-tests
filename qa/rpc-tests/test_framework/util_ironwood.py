@@ -26,7 +26,31 @@ from test_framework.util import (
     shield_coinbase,
     spends_in_pool,
     start_wallets,
+    stop_wallets,
+    sync_blocks,
+    wait_zallets,
 )
+
+# The number of blocks after Canopy activation during which a Sapling or Orchard
+# output may still use the pre-ZIP 212 note plaintext (ZIP 212's grace period).
+# Zallet's PCZT builder refuses a transaction with a Sapling bundle until the
+# grace period is over.
+ZIP212_GRACE_PERIOD = 32256
+
+# Canopy activates at height 1 in every schedule this framework uses, so the
+# grace period is over for a transaction built once the tip is at this height.
+CANOPY_HEIGHT = 1
+ZIP212_GRACE_END = CANOPY_HEIGHT + ZIP212_GRACE_PERIOD
+
+# How many blocks to mine per `generate` call while the wallet is stopped, and
+# while it is running. A running wallet is given each batch to scan before the
+# next is mined.
+OFFLINE_MINING_BATCH = 500
+ONLINE_MINING_BATCH = 25
+
+# How long to wait for the wallet to scan the chain mined while it was stopped,
+# and for its notes to be spendable again afterwards, in seconds.
+CATCH_UP_TIMEOUT = 3600
 
 
 class IronwoodTestFramework(BitcoinTestFramework):
@@ -60,6 +84,32 @@ class IronwoodTestFramework(BitcoinTestFramework):
         ]
         return start_wallets(
             self.num_wallets, self.options.tmpdir, zallet_args=zallet_args)
+
+    def mine_to_with_wallets_stopped(self, height: int) -> None:
+        """Mine to `height` with the wallets stopped, then restart them and
+        block until they have scanned the new blocks. `self.wallets` holds new
+        RPC handles afterwards.
+
+        The wallets are stopped because Zallet's chain follower can die when
+        the node gains blocks much faster than it reads them, after which the
+        wallet never advances (zcash/zallet#1060). It also makes the mining
+        quicker."""
+        node = self.nodes[0]
+        stop_wallets(self.wallets)
+        wait_zallets()
+        while node.getblockcount() < height:
+            node.generate(
+                min(OFFLINE_MINING_BATCH, height - node.getblockcount()))
+        self.wallets = self.setup_wallets()
+        sync_blocks(self.nodes, self.wallets, timeout=CATCH_UP_TIMEOUT)
+
+    def mine_to(self, height: int) -> None:
+        """Mine to `height` with the wallets running."""
+        node = self.nodes[0]
+        while node.getblockcount() < height:
+            node.generate(
+                min(ONLINE_MINING_BATCH, height - node.getblockcount()))
+            self.sync_all()
 
 
 def shield_coinbase_into_ironwood(node: RpcProxy, wallet: RpcProxy, taddr: str,
