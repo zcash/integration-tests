@@ -1432,7 +1432,8 @@ def update_zallet_conf(datadir, validator_port, zallet_port, extra_args=None,
     # Params that update_zallet_conf knows how to apply. Any param set on
     # `extra_args` that is not authorized here is rejected rather than silently
     # ignored.
-    AUTHORIZED_PARAMS = {"activation_heights", "legacy_pool_seed_fingerprint"}
+    AUTHORIZED_PARAMS = {
+        "activation_heights", "legacy_pool_seed_fingerprint", "rpc_timeout"}
     defaults = vars(ZalletArgs())
     provided = {k for k, v in vars(extra_args).items() if v != defaults.get(k)}
     assert provided <= AUTHORIZED_PARAMS, \
@@ -1448,6 +1449,9 @@ def update_zallet_conf(datadir, validator_port, zallet_port, extra_args=None,
     if extra_args.legacy_pool_seed_fingerprint:
         config_file.setdefault('features', {})['legacy_pool_seed_fingerprint'] = \
             extra_args.legacy_pool_seed_fingerprint
+
+    if extra_args.rpc_timeout is not None:
+        config_file.setdefault('rpc', {})['timeout'] = extra_args.rpc_timeout
 
     with open(config_path, "w", encoding="utf8") as f:
         toml.dump(config_file, f)
