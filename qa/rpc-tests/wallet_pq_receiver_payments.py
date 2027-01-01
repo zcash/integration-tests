@@ -291,11 +291,38 @@ class WalletPqReceiverPaymentsTest(IronwoodTestFramework):
         created = w.pczt_create(from_addr, recipients, MIN_CONFIRMATIONS, policy)
         proved = w.pczt_prove(created['pczt'])
         signed = w.pczt_sign(proved['pczt'], policy, SIGN_STRICT)
+        pq_payments = self.pq_payments(recipients)
+        inspected_fees = {
+            self.inspected_fee(pczt, pq_payments, num_legacy_outputs)
+            for pczt in (created['pczt'], proved['pczt'], signed['pczt'])}
         extracted = w.pczt_extract(signed['pczt'])
         txid = node.sendrawtransaction(extracted['hex'])
         assert_equal(txid, extracted['txid'])
-        return self.confirm(txid, acct, self.pq_payments(recipients),
-                            num_legacy_outputs)
+        view = self.confirm(txid, acct, pq_payments, num_legacy_outputs)
+        # A signer reviews the PCZT with pczt_inspect, so the fee it shows
+        # must be the fee the transaction pays.
+        assert_equal(inspected_fees, {zat(Decimal(view['fee']))})
+        return view
+
+    def inspected_fee(self, pczt: str, pq_payments: list,
+                      num_legacy_outputs: int) -> int:
+        """Check what pczt_inspect reports for `pczt` against `pq_payments`
+        (see `confirm`) and return the fee it reports, in zatoshis.
+
+        `transparent.outputs` must hold `num_legacy_outputs` P2PKH/P2SH
+        outputs followed by exactly the post-quantum payments. A payment
+        missing from that list would be counted as fee."""
+        inspected = self.wallets[0].pczt_inspect(pczt)
+        outputs = inspected['transparent']['outputs']
+        assert_equal(len(outputs), num_legacy_outputs + len(pq_payments))
+        for output in outputs[:num_legacy_outputs]:
+            assert_true(output.get('address') not in COMMITMENTS,
+                        "P2PKH/P2SH outputs come first")
+        assert_equal(
+            sorted((o['address'], o['value_zat'])
+                   for o in outputs[num_legacy_outputs:]),
+            sorted((address, zat(amount)) for address, amount in pq_payments))
+        return inspected['fee_zat']
 
     @staticmethod
     def pq_payments(recipients: list) -> list:
