@@ -33,10 +33,13 @@
 #      z_sendmany, to its own address;
 #   6. received notes and one note worth the marginal fee, z_sendmany, to its
 #      own address. Spending that note would cost as much as it is worth, so
-#      the wallet never selects it: it stays in Sapling, reported as dust.
+#      the wallet never selects it: it stays in Sapling, reported as dust;
+#   7. one note worth the marginal fee and nothing else. The account has
+#      nothing to spend, so every RPC refuses and the note stays.
 #
 # At the end the node's Sapling value pool must hold only what the wallet still
-# reports in Sapling, and the wallet must report the same after a restart.
+# reports in Sapling. After a restart the wallet must report the same, and
+# every account must hold in Ironwood what it held before the restart.
 #
 # The PCZT builder only handles Sapling once the ZIP 212 grace period is over,
 # so the chain is first mined past it, with NU8 deferred to shortly after.
@@ -46,6 +49,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Callable
 
+from test_framework.config import ZalletArgs
 from test_framework.util import (
     COIN,
     INTERNAL_FEE,
@@ -64,6 +68,7 @@ from test_framework.util import (
     outputs_in_pool,
     shield_coinbase,
     spends_in_pool,
+    start_wallets,
     stop_wallets,
     sync_blocks,
     wait_account_settled,
@@ -119,6 +124,11 @@ RPC_WALLET_ERROR = -4
 # The key of the dust component of a `z_getbalances` Balance object.
 DUST_BALANCE_KEY = 'dust'
 
+# How long the wallet lets one RPC run, in seconds. `z_sendfromaccount` and
+# `pczt_prove` create the Sapling proofs before they return, and on a loaded
+# two-core host a four-note spend has outlasted the wallet's default of 30.
+WALLET_RPC_TIMEOUT = 240
+
 # The name of the account that funds the others, and of the one that only
 # receives.
 RECIPIENT_ACCOUNT_NAME = 'recipient'
@@ -139,6 +149,7 @@ class Holder(str, Enum):
     PCZT = 'pczt'
     MANY_NOTES = 'many-notes'
     WITH_DUST = 'with-dust'
+    DUST_ONLY = 'dust-only'
 
 
 # How many notes of `NOTE_VALUE` each account is paid. The largest count makes
@@ -151,7 +162,11 @@ RECEIVED_NOTES = {
     Holder.PCZT: 3,
     Holder.MANY_NOTES: 20,
     Holder.WITH_DUST: 2,
+    Holder.DUST_ONLY: 0,
 }
+
+# The accounts that are also paid a note of `DUST_VALUE_ZAT`.
+DUST_HOLDERS = (Holder.WITH_DUST, Holder.DUST_ONLY)
 
 
 def emptying_fee_zat(num_notes: int) -> int:
@@ -196,6 +211,19 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
     def __init__(self) -> None:
         super().__init__()
         self.activation_heights = nu_activation_nu8_at(NU8_HEIGHT)
+        # What each account should hold in Ironwood, in zatoshis, by account
+        # UUID. Set when the account is first paid into, and kept up to date
+        # by `empty_sapling`.
+        self.ironwood_zat = {}
+
+    def setup_wallets(self) -> list[RpcProxy]:
+        zallet_args = [
+            ZalletArgs(activation_heights=self.activation_heights,
+                       rpc_timeout=WALLET_RPC_TIMEOUT)
+            for _ in range(self.num_wallets)
+        ]
+        return start_wallets(
+            self.num_wallets, self.options.tmpdir, zallet_args=zallet_args)
 
     def send(self, via: Via, acct: str, to_addr: str, amount: Decimal) -> str:
         """Send `amount` of `acct`'s Sapling funds to `to_addr` through `via`,
@@ -251,6 +279,7 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
                      spendable + left_behind_zat)
         fee = emptying_fee_zat(len(notes))
         ironwood_before = account_balance_zat(w, recipient_acct, Pool.IRONWOOD)
+        assert_equal(ironwood_before, self.ironwood_zat.get(recipient_acct, 0))
 
         # The wallet adds the fee to the amount, so the balance cannot be sent
         # whole, and neither can a zatoshi more than the balance less the fee.
@@ -280,7 +309,25 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
             w, recipient_acct, Pool.IRONWOOD, min_zat=ironwood_before + amount)
         assert_equal(account_balance_zat(w, recipient_acct, Pool.IRONWOOD),
                      ironwood_before + amount)
+        self.ironwood_zat[recipient_acct] = ironwood_before + amount
         self.assert_sapling_emptied(acct, left_behind_zat)
+
+    def assert_dust_only_unspendable(self, acct: str, to_addr: str) -> None:
+        """Assert that `acct`, whose only Sapling note is dust, has nothing to
+        send to `to_addr` through any RPC, and keeps the note."""
+        node = self.nodes[0]
+        self.assert_sapling_emptied(acct, DUST_VALUE_ZAT)
+        for via in Via:
+            error = expect_rpc_error(
+                self.send, via, acct, to_addr, zec(1)).error
+            assert_equal(error['code'], RPC_WALLET_ERROR)
+            assert_true(
+                "Insufficient balance (have 0, need " in error['message'],
+                "unexpected error '{}'".format(error['message']))
+        assert_equal(node.getrawmempool(), [])
+        assert_equal(
+            account_balance_zat(self.wallets[0], acct, Pool.IRONWOOD), 0)
+        self.assert_sapling_emptied(acct, DUST_VALUE_ZAT)
 
     def assert_sapling_emptied(self, acct: str, left_behind_zat: int) -> None:
         """Assert that `acct` has no spendable Sapling value and no unspent
@@ -317,11 +364,13 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
             sapling_addr[acct] = w.z_listunifiedreceivers(
                 self.sapling_ua[acct])[Receiver.SAPLING]
         recipient = accounts[RECIPIENT_ACCOUNT_NAME]
-        with_dust = accounts[Holder.WITH_DUST]
-        # A second Sapling address of the account that is paid the dust note,
+        # A second Sapling address of each account that is paid a dust note,
         # because one transaction cannot pay the same address twice.
-        dust_addr = w.z_listunifiedreceivers(w.z_getaddressforaccount(
-            with_dust, [Receiver.SAPLING])['address'])[Receiver.SAPLING]
+        dust_addr = {
+            holder: w.z_listunifiedreceivers(w.z_getaddressforaccount(
+                accounts[holder], [Receiver.SAPLING])['address'])[
+                    Receiver.SAPLING]
+            for holder in DUST_HOLDERS}
 
         # ---- Setup -------------------------------------------------------
         print("Setup: paying the accounts their Sapling notes...")
@@ -332,8 +381,10 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
                  'amount': NOTE_VALUE}
                 for holder, count in RECEIVED_NOTES.items() if round_ < count]
             if round_ == 0:
-                recipients.append(
-                    {'address': dust_addr, 'amount': zec(DUST_VALUE_ZAT)})
+                recipients.extend(
+                    {'address': dust_addr[holder],
+                     'amount': zec(DUST_VALUE_ZAT)}
+                    for holder in DUST_HOLDERS)
             opid = w.z_sendmany(
                 funder_ua, recipients, MIN_CONFIRMATIONS, INTERNAL_FEE,
                 PrivacyPolicy.ALLOW_REVEALED_AMOUNTS)
@@ -353,11 +404,12 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
             assert_equal(len(unspent_sapling_notes(w, accounts[holder])),
                          count)
 
-        # The dust note is held, but is neither spendable nor listed.
-        assert_equal(account_balance_zat(w, with_dust, Pool.SAPLING),
-                     RECEIVED_NOTES[Holder.WITH_DUST] * zat(NOTE_VALUE)
-                     + DUST_VALUE_ZAT)
-        assert_equal(sapling_dust_zat(w, with_dust), DUST_VALUE_ZAT)
+        # A dust note is held, but is neither spendable nor listed.
+        for holder in DUST_HOLDERS:
+            assert_equal(
+                account_balance_zat(w, accounts[holder], Pool.SAPLING),
+                RECEIVED_NOTES[holder] * zat(NOTE_VALUE) + DUST_VALUE_ZAT)
+            assert_equal(sapling_dust_zat(w, accounts[holder]), DUST_VALUE_ZAT)
 
         print("Setup: a Sapling -> Sapling spend, for change notes...")
         with_change = accounts[Holder.RECEIVED_AND_CHANGE]
@@ -410,11 +462,15 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
                   own(Holder.MANY_NOTES, Via.SEND_MANY))
         run_phase(6, "received notes beside a dust note, z_sendmany",
                   own(Holder.WITH_DUST, Via.SEND_MANY, DUST_VALUE_ZAT))
+        dust_only = accounts[Holder.DUST_ONLY]
+        run_phase(7, "a dust note alone, every RPC",
+                  lambda: self.assert_dust_only_unspendable(
+                      dust_only, self.orchard_ua[dust_only]))
 
         # ---- What is left in Sapling -------------------------------------
         print("Checking the Sapling pool and the wallet after a restart...")
         left_behind = {
-            holder: DUST_VALUE_ZAT if holder == Holder.WITH_DUST else 0
+            holder: DUST_VALUE_ZAT if holder in DUST_HOLDERS else 0
             for holder in Holder}
         recipient_sapling = zat(CHANGE_MAKING_SPEND)
         assert_equal(account_balance_zat(w, recipient, Pool.SAPLING),
@@ -422,6 +478,15 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
         assert_equal(account_balance_zat(w, funder, Pool.SAPLING), 0)
         assert_equal(node_sapling_pool_zat(node),
                      recipient_sapling + sum(left_behind.values()))
+
+        ironwood_before_restart = {
+            acct: account_balance_zat(w, acct, Pool.IRONWOOD)
+            for acct in [funder] + list(accounts.values())}
+        for acct in accounts.values():
+            assert_equal(ironwood_before_restart[acct],
+                         self.ironwood_zat.get(acct, 0))
+        assert_true(ironwood_before_restart[funder] > 0,
+                    "the funder should hold its Ironwood change")
 
         stop_wallets(self.wallets)
         wait_zallets()
@@ -432,6 +497,13 @@ class WalletSaplingToIronwoodTest(IronwoodTestFramework):
             w, recipient, Pool.SAPLING, recipient_sapling)
         for holder in Holder:
             self.assert_sapling_emptied(accounts[holder], left_behind[holder])
+        # The funds are where they were sent: a wallet that emptied Sapling
+        # but lost track of what it paid into Ironwood would pass the checks
+        # above.
+        for acct, ironwood in ironwood_before_restart.items():
+            wait_for_account_balance(w, acct, Pool.IRONWOOD, ironwood)
+            assert_equal(
+                account_spendable_zat(w, acct, Pool.IRONWOOD), ironwood)
         print("  PASSED")
 
 
