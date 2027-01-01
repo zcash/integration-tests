@@ -15,6 +15,10 @@ from decimal import Decimal
 # The fee per logical action, in zatoshis. See https://zips.z.cash/zip-0317#fee-calculation.
 MARGINAL_FEE = 5000
 
+# The fee per logical action from ZIP 317 Revision 2 (ZIP 2009), in zatoshis. On
+# regtest a wallet applies it from the NU7 activation height.
+REVISION_2_MARGINAL_FEE = 1000
+
 # The lower bound on the number of logical actions in a tx, for purposes of fee calculation. See
 # https://zips.z.cash/zip-0317#fee-calculation.
 GRACE_ACTIONS = 2

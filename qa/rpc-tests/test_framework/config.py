@@ -101,6 +101,13 @@ class ZalletArgs:
     # restarts it with this set.
     legacy_pool_seed_fingerprint: str | None = None
 
+    # How long the wallet lets one JSON-RPC call run before it drops it, in
+    # seconds (`rpc.timeout`; the wallet's default is 30). An RPC that creates
+    # proofs before it returns, such as `z_sendfromaccount` or `pczt_prove`,
+    # can outlast the default on a slow or loaded host when it spends several
+    # Sapling notes.
+    rpc_timeout: int | None = None
+
     def __add__(self, other):
         if other is None:
             return self
@@ -110,6 +117,8 @@ class ZalletArgs:
             self.activation_heights = other.activation_heights
         if other.legacy_pool_seed_fingerprint != defaults.legacy_pool_seed_fingerprint:
             self.legacy_pool_seed_fingerprint = other.legacy_pool_seed_fingerprint
+        if other.rpc_timeout != defaults.rpc_timeout:
+            self.rpc_timeout = other.rpc_timeout
         return self
 
 
